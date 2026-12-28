@@ -9,11 +9,12 @@ and "env": {"gpu": ...}. This script gathers them for all methods and blocks.
   * params and GMACs do not depend on the GPU  -> can be reported directly.
   * peak memory depends on the batch size and the method, hardly on the GPU type.
   * training time and inference time DO depend on the GPU: they are reported together with the GPU
-    each run used; compare methods on them only within the same GPU (or use measure_efficiency.py).
+    each run used; compare methods on them only within the same GPU (or use benchmark_efficiency.py).
 
 Usage (from the folder that holds the results folders, e.g. the root above baseline/ and disertasi/):
   python collect_efficiency.py ROOTS=baseline/results,disertasi/results OUT=disertasi/results/efficiency
-Options: SKIP=effbench   (tags containing any of these comma-separated words are ignored)
+Options: SKIP=effbench,_bench   (tags containing any of these comma-separated words are ignored;
+         _bench = temporary runs of benchmark_efficiency.py)
 Output : <OUT>/efficiency_recorded_runs.csv   one row per run
          <OUT>/efficiency_recorded_summary.csv one row per method x backbone (and per case)
 """
@@ -27,7 +28,7 @@ from collections import defaultdict
 
 
 def args():
-    a = {"ROOTS": "baseline/results,disertasi/results", "OUT": "disertasi/results/efficiency", "SKIP": "effbench"}
+    a = {"ROOTS": "baseline/results,disertasi/results", "OUT": "disertasi/results/efficiency", "SKIP": "effbench,_bench"}
     for tok in sys.argv[1:]:
         k, _, v = tok.partition("=")
         a[k.upper()] = v
@@ -48,6 +49,7 @@ def main():
     for root in [r for r in a["ROOTS"].split(",") if r]:
         for f in glob.glob(os.path.join(root, "*", "*", "*", "o*", "s*", "summary.json")):
             parts = f.split(os.sep)
+            # path: <root>/<method_tag>/<backbone>/<case>/o<order>/s<seed>/summary.json
             tag, bb, case, order, seed = parts[-6:-1]
             if any(s in tag for s in skip):
                 continue
@@ -79,6 +81,7 @@ def main():
 
     groups = defaultdict(list)
     for r in rows:
+        # summary per method over all cases and per case; the GPUs used are listed with each row
         groups[(r["method"], r["backbone"], "all")].append(r)
         groups[(r["method"], r["backbone"], r["case"])].append(r)
     out = []

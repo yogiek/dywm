@@ -26,6 +26,7 @@ Usage
   python aggregate_results.py --labels labels.json # optional display names {"dywm|vim_base": "DyWM", ...}
   python aggregate_results.py --methods dywm,vim_ft --case blood
   python aggregate_results.py --exclude "" --split val   # include the EWC lambda grid (selection uses val)
+  python aggregate_results.py --exclude ewc_grid_       # keep DUCT in the tables (not part of the study)
 """
 import argparse
 import csv
@@ -38,6 +39,7 @@ import sys
 from collections import defaultdict
 
 # Design of the study (Bab 3): cyclic orders x seeds 0..2 -> 9 + 9 + 6 = 24 blocks
+# Expected blocks per case: orders x seeds.
 EXPECTED = {"blood": [1, 2, 3], "breast": [1, 2, 3], "skin": [1, 2]}
 SEEDS = [0, 1, 2]
 CASES = list(EXPECTED)
@@ -59,9 +61,11 @@ def expected_for(method_key):
 def n_total_for(method_key):
     return sum(len(o) * len(SEEDS) for o in expected_for(method_key).values())
 
+# Folder names that denote the same ablation.
 TAG_ALIAS = {"dywm_notau_nocb": "dywm_nocb_notau"}   # same ablation, folder named either way
 DEFAULT_LABELS = (os.path.join(os.path.dirname(os.path.abspath(__file__)), "labels.json")
                   if os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "labels.json")) else None)
+# results/<method_tag>/<backbone>/<case>/o<order>/s<seed>
 PATH_RE = re.compile(r"(?P<tag>[^/]+)/(?P<bb>[^/]+)/(?P<case>[^/]+)/o(?P<order>\d+)/s(?P<seed>\d+)$")
 
 
@@ -131,6 +135,7 @@ def scan(root, split, methods=None, case_filter=None, exclude=()):
         if case_filter and case != case_filter:
             continue
         sp = os.path.join(d, "summary.json")
+        # No summary.json yet -> the block is still running (or was killed); report how far it got.
         if not os.path.isfile(sp):
             npz = glob.glob(os.path.join(d, "preds", "t*_*.npz"))
             tasks = sorted({int(re.match(r"t(\d+)_", os.path.basename(p)).group(1)) for p in npz})
@@ -144,6 +149,7 @@ def scan(root, split, methods=None, case_filter=None, exclude=()):
             problems.append(f"UNREADABLE {rel}/summary.json: {e}")
             continue
         # the folder path is authoritative, but the file must agree with it
+        # The folder path must agree with the content of summary.json.
         for k, v in (("case", case), ("order", order), ("seed", seed), ("backbone", bb)):
             if S.get(k) != v:
                 problems.append(f"PATH/FILE MISMATCH {rel}: {k} folder={v} file={S.get(k)}")
@@ -158,6 +164,7 @@ def scan(root, split, methods=None, case_filter=None, exclude=()):
         clf, cla = S["cl"][split]["f1_macro"], S["cl"][split]["accuracy"]
 
         # consistency: recompute from the R matrix
+        # Recompute Avg / Forgetting / BWT from the stored matrix to catch inconsistent files.
         for name, R, cl in (("f1_macro", Rf, clf), ("accuracy", Ra, cla)):
             a, f, b = cl_from_matrix(R)
             for lab, mine, theirs in (("average", a, cl["average"]), ("forgetting", f, cl["forgetting"]),
@@ -207,6 +214,7 @@ def write_csv(path, rows, cols=None):
             w.writerow({k: (f"{v:.6g}" if isinstance(v, float) else v) for k, v in r.items() if k in cols})
 
 
+# Finished / running / missing blocks per method and case.
 def build_status(rows, running, methods):
     done = defaultdict(set)
     for r in rows:
@@ -287,8 +295,9 @@ def check_gpus(rows):
     return msgs
 
 
+# Case names in the LaTeX tables (Indonesian, as used in the dissertation).
 CASE_ID = {"blood": "Sel darah", "breast": "Lesi payudara", "skin": "Lesi kulit"}
-# ablation variants (RQ3) get their own table; everything else goes into the main table (RQ2)
+# Ablation variants (RQ3) get their own table; everything else goes into the main table (RQ2).
 ABLATION_KEYS = ["dywm_notau|vim_base", "dywm_nocb|vim_base", "dywm_nocb_notau|vim_base",
                  "vim_ssm_ewc|vim_base", "vim_proj_ewc|vim_base", "ewc|vim_base"]
 
@@ -304,6 +313,7 @@ def latex_table(case_sum, overall, status, labels, order, label="tab:hasil_utama
     def cell(m, c):
         return cs.get((m, c)) if c != "ALL" else (ov.get(m) if ov.get(m) and ov[m]["complete"] else None)
 
+    # Best Avg macro-F1 per column (continual-learning methods only, joint training excluded) is printed in bold.
     best = {}
     for c in cols:
         vals = [(cell(m, c)["avg_f1_mean"], m) for m in order if cell(m, c) and not is_joint(m)]
@@ -354,8 +364,8 @@ def main():
     ap.add_argument("--methods", default=None, help="comma-separated method_tag filter")
     ap.add_argument("--case", default=None, choices=CASES)
     ap.add_argument("--exclude", default="ewc_grid_,duct",
-                    help="comma-separated method_tag prefixes to skip (default: ewc_grid_,duct -- DUCT is left out of "
-                         "the progress report until it is re-trained; use '' to keep all)")
+                    help="comma-separated method_tag prefixes to skip (default: ewc_grid_ = the EWC lambda-selection "
+                         "grid runs, duct = DUCT, not part of the reported comparison; use '' to keep all)")
     a = ap.parse_args()
 
     if not os.path.isdir(a.root):

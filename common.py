@@ -1,20 +1,27 @@
 """
-common.py -- shared pipeline for ALL Domain-Incremental Learning (DIL) baselines.
+common.py -- shared pipeline of ALL Domain-Incremental Learning (DIL) methods in this study
+(DyWM, its ablations, the ViM controls and every baseline).
 
 Everything that must be IDENTICAL across methods lives here, so a fair comparison
 (and a paired significance test) is guaranteed by construction:
-  * datasets / domains / domain orders (3 cases x 3 domains x 3 cyclic orders)
-  * per-seed stratified 60/20/20 split manifests (same split for every method)
+  * datasets / domains / domain orders: 3 cases (blood 3 domains, breast 3 domains, skin 2 domains),
+    one cyclic order per domain -> 3 + 3 + 2 orders, x 3 seeds = 24 blocks per method
+  * per-seed stratified 60/20/20 split manifests (same split for every method, checked by a hash)
   * HAM10000 split by lesion_id (no lesion appears in two splits)
-  * transforms (no augmentation), backbones (CNN5Block, ResNet50-ImageNet)
-  * training loop (Adam, CE, early stopping on val macro-F1, no tricks)
-  * evaluation after every task on ALL domains -> accuracy matrix R[t][j]
-  * Average metrics, Forgetting (max-over-checkpoints), BWT (Lopez-Paz & Ranzato)
-  * per-run summary.json + saved test predictions (for later McNemar/bootstrap)
+  * transforms, backbones (CNN5Block, ResNet50-ImageNet, Vision Mamba Vim-tiny/small/base)
+  * training loop: early stopping on validation macro-F1 with two recipes,
+      "standard" (Adam, plain CE, no augmentation; CNN/ResNet baselines) and
+      "max" (online augmentation, AdamW, ReduceLROnPlateau, grad clipping, label smoothing,
+             class-weighted CE; DyWM and the ViM controls)
+  * evaluation after every task on ALL domains -> matrix R[t][j] for every metric
+  * Average, Forgetting (max over checkpoints) and BWT (Lopez-Paz & Ranzato, 2017)
+  * per-run summary.json + saved test predictions (for McNemar / bootstrap tests)
+  * resume after a kill (e.g. a SLURM time limit), task-level and inside a task
 
-A CL method is a subclass of CLMethod that overrides a few hooks (see EWC in
-train_ewc.py). Run order for one sequence:
-    for each task t:  begin_task -> train (CE + penalty) -> end_task -> evaluate all domains
+A CL method is a subclass of CLMethod that overrides a few hooks (see train_ewc.py, train_dywm.py).
+Run order for one sequence:
+    for each task t:  begin_task -> train (task loss + penalty) -> post_train -> end_task
+                      -> evaluate all domains
 """
 import os
 import sys
@@ -41,6 +48,8 @@ import matplotlib.pyplot as plt
 # ==========================================================
 # 0. GLOBAL SETTINGS
 # ==========================================================
+# Data location: set the environment variable DIL_DATA_ROOT to the folder that holds one
+# sub-folder per domain (pbci/, matek/, ..., each with one sub-folder per class).
 DATA_ROOT    = os.environ.get("DIL_DATA_ROOT", "../dataset/DIL")
 SPLIT_DIR    = "splits"
 RESULTS_ROOT = "results"
@@ -52,6 +61,7 @@ IMG_SIZE  = 224
 RATIOS    = {"train": 0.60, "val": 0.20, "test": 0.20}
 # Seeds used for every method. Change ONCE before the first run (decided: 3 seeds 0,1,2).
 SEEDS     = [int(x) for x in os.environ.get("DIL_SEEDS", "0,1,2").split(",")]
+# Data loading in the main process: deterministic and safe in containers with a small /dev/shm.
 NUM_WORKERS = 0       # 0 = no worker subprocesses (safe for Docker with small /dev/shm)
 
 # Metrics reported (all in percent). Balanced accuracy is NOT reported separately:
@@ -62,6 +72,7 @@ METRICS = ["accuracy", "precision_macro", "recall_macro", "f1_macro",
 # ==========================================================
 # 1. DOMAINS AND CASES
 # ==========================================================
+# Domain id -> display name and folder name under DATA_ROOT.
 DOMAINS = {
     # blood (5 classes: basophil, eosinophil, lymphocyte, monocyte, neutrophil)
     "pbci":     {"name": "PBCI-DS (PBC, Barcelona)",        "dir": "pbci"},
@@ -78,6 +89,7 @@ DOMAINS = {
 
 # Base order (order 1). The other orders are cyclic shifts, so every domain is
 # first once: 3 domains -> A-B-C, B-C-A, C-A-B ; 2 domains (skin) -> A-B, B-A.
+# Order 1 of every case. Orders 2..T are cyclic shifts (see get_order).
 CASES = {
     "blood":  ["pbci", "matek", "raabin"],
     "breast": ["busi", "breast", "busiwhu"],
@@ -90,6 +102,7 @@ def get_orders(case):
     return list(range(1, len(CASES[case]) + 1))
 
 # Domains that must be split by GROUP (e.g. several images of one lesion).
+# HAM10000 has several images per lesion: images of one lesion must stay in one split.
 GROUP_METADATA = {
     "ham10000": {"csv": os.path.join(DATA_ROOT, "HAM10000_metadata.csv"),
                  "image_col": "image_id", "group_col": "lesion_id"},
@@ -130,6 +143,7 @@ def parse_cli(defaults):
     return cfg
 
 
+# Default command-line options shared by all training scripts (KEY=VALUE on the command line).
 COMMON_DEFAULTS = {
     "CASE": "breast", "ORDER": 1, "SEED": 0, "BACKBONE": "cnn",
     "LR": 1e-4, "BATCH": 16, "EPOCHS": 300, "PATIENCE": 25,
@@ -155,9 +169,10 @@ COMMON_DEFAULTS = {
     "RESUME": True, "RESUME_MIN": 15.0,
 }
 
+# Fallback values of the "max" recipe when configs/recipe.json has no entry for the case/backbone.
 MAX_RECIPE_DEFAULTS = {"AUG": True, "OPT": "adamw", "SCHED": "plateau", "CW": True, "CW_MODE": "sqrt",
                        "LR": 3e-5, "WD": 1e-4, "CLIP": 1.0, "LS": 0.1}
-RECIPE_FILE = "recipe.json"          # configs/recipe.json[case][backbone] written by optuna_vimstrewc.py
+RECIPE_FILE = "recipe.json"          # configs/recipe.json[case][backbone]: tuned recipe values (Optuna)
 
 
 def apply_recipe(cfg):
@@ -179,6 +194,7 @@ def apply_recipe(cfg):
     return cfg
 
 
+# Full determinism (cuDNN benchmark off) so that every method sees the same randomness per seed.
 def set_seed(seed):
     random.seed(seed)
     np.random.seed(seed)
@@ -259,6 +275,7 @@ def _stratified_group_split(items, groups, seed):
             for g in gids:
                 out["train"] += [[r, cls] for r in gdict[g]]
             continue
+        # Fill test first, then val, group by group, until each reaches its target share of the class.
         tgt_test = max(1, int(round(RATIOS["test"] * n)))
         tgt_val  = max(1, int(round(RATIOS["val"] * n)))
         cnt = {"test": 0, "val": 0}
@@ -283,6 +300,7 @@ def get_split(domain, seed, verbose=False):
     os.makedirs(SPLIT_DIR, exist_ok=True)
     path = os.path.join(SPLIT_DIR, f"{domain}_s{seed}.json")
     items = list_domain_files(domain)
+    # Fingerprint of the file list: a manifest is refused if the dataset folder changed after it was made.
     file_fp = _sha1(items)
     if os.path.exists(path):
         with open(path) as fh:
@@ -307,6 +325,7 @@ def get_split(domain, seed, verbose=False):
         "train": sp["train"], "val": sp["val"], "test": sp["test"],
         "counts": counts,
     }
+    # The split hash is stored in every summary.json; aggregate_results.py checks that all methods match.
     man["split_hash"] = _sha1({"domain": domain, **{s: man[s] for s in ("train", "val", "test")}})
     with open(path, "w") as fh:
         json.dump(man, fh, indent=1)
@@ -315,6 +334,7 @@ def get_split(domain, seed, verbose=False):
     return man
 
 
+# All domains of a case share one label space (union of the class names).
 def get_global_classes(case):
     sets = {d: set(get_split(d, SEEDS[0])["classes"]) for d in CASES[case]}
     allc = sorted(set().union(*sets.values()))
@@ -399,6 +419,7 @@ def make_loaders(domain, seed, backbone, class_to_idx, batch, aug=False, sampler
                             num_workers=NUM_WORKERS, pin_memory=pin,
                             generator=g if (s == "train" and smp is None) else None)
     # same training images WITHOUT augmentation (Fisher / importance estimation)
+    # Non-augmented, non-shuffled copy of the training split, used for Fisher / tau estimation.
     out["train_noaug"] = DataLoader(ManifestDataset(domain, man["train"], class_to_idx, tf),
                                     batch_size=batch, shuffle=False, num_workers=NUM_WORKERS, pin_memory=pin)
     out["split_hash"] = man["split_hash"]
@@ -432,7 +453,8 @@ class CNN5Block(nn.Module):
 
 
 def build_model(backbone, num_classes, pretrained=True):
-    if is_vim(backbone):                       # needs vim_backbone.py + vim_variants.py (disertasi folder)
+    # Vision Mamba is built by vim_backbone.py (wrapper around the hustvl/Vim code).
+    if is_vim(backbone):                       # needs vim_backbone.py + vim_variants.py (Vision Mamba code)
         import vim_backbone
         return vim_backbone.build(backbone.split("_")[1], num_classes, pretrained)
     if backbone == "cnn":
@@ -448,6 +470,7 @@ def build_model(backbone, num_classes, pretrained=True):
 def model_stats(model):
     total = sum(p.numel() for p in model.parameters())
     gflops = None
+    # thop cannot count the fused selective-scan kernels -> analytic GMACs for Vision Mamba.
     if hasattr(model, "layers") and any(hasattr(m, "A_log") for m in model.modules()):
         import vim_backbone                    # thop cannot see Mamba's fused CUDA kernels
         return total, vim_backbone.count_gmacs(model, IMG_SIZE)
@@ -479,6 +502,7 @@ def compute_metrics(y_true, y_pred, num_classes, class_names=None):
         "precision_weighted": 100.0 * precision_score(y_true, y_pred, average="weighted", **kw),
         "recall_weighted":    100.0 * recall_score(y_true, y_pred, average="weighted", **kw),
         "f1_weighted":        100.0 * f1_score(y_true, y_pred, average="weighted", **kw),
+        # Per-class recall is kept for the per-class forgetting analysis (minority classes).
         "per_class_recall":   (100.0 * recall_score(y_true, y_pred, average=None, **kw)).tolist(),
         "confusion_matrix":   confusion_matrix(y_true, y_pred, labels=labels).tolist(),
         "support":            int(len(y_true)),
@@ -504,6 +528,7 @@ def predict(method, model, loader):
     return np.concatenate(ys), np.concatenate(ps), np.concatenate(probs), elapsed
 
 
+# Continual-learning metrics from the matrix R (row t = model after task t, column j = domain j).
 def cl_metrics(R):
     """R: T x T list (row = model after task t, col = domain j). Returns
     average (final row), forgetting (max-over-checkpoints), BWT (Lopez-Paz)."""
@@ -512,7 +537,9 @@ def cl_metrics(R):
     avg = float(R[T - 1].mean())
     forg_i, bwt_i = [], []
     for i in range(T - 1):
+        # Forgetting of domain i: best value at any earlier checkpoint minus the final value.
         forg_i.append(float(R[i:T - 1, i].max() - R[T - 1, i]))
+        # BWT of domain i: final value minus the value right after learning domain i.
         bwt_i.append(float(R[T - 1, i] - R[i, i]))
     return {
         "average": avg,
@@ -665,7 +692,9 @@ def _class_weights(loader, num_classes, mode="sqrt"):
 
 
 # ---------------------------------------------------------- resume helpers
+# Method attributes that are rebuilt on restart and must not be pickled into the resume files.
 _RESUME_SKIP = {"loaders", "loaders_", "domains", "domains_", "res_dir", "trial", "opt", "cfg"}
+# A resume file is only used if these settings are unchanged (otherwise the run stops with a message).
 _RESUME_KEYS = ("CASE", "ORDER", "SEED", "BACKBONE", "LR", "BATCH", "EPOCHS", "PATIENCE", "AUG", "OPT", "WD",
                 "SCHED", "CLIP", "LS", "CW", "CW_MODE", "LA_TAU", "SAMPLER", "RECIPE")
 
@@ -723,6 +752,10 @@ def _resume_sig(cfg, method):
 
 
 def train_task(method, model, loaders, cfg, num_classes, resume_path=None, resume_sig=None):
+    """Train the model on ONE domain (task) with early stopping on validation macro-F1.
+    The best model (in memory) is loaded back at the end. With resume_path the state is saved every
+    RESUME_MIN minutes and once when training ends, so a killed job continues where it stopped."""
+    # Optimizer: AdamW for the "max" recipe, otherwise the method's own optimizer (default Adam).
     if cfg.get("OPT", "adam") == "adamw":
         opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],
                                 lr=cfg["LR"], weight_decay=cfg.get("WD", 0.0))
@@ -731,6 +764,7 @@ def train_task(method, model, loaders, cfg, num_classes, resume_path=None, resum
     sched = (torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="max", factor=0.5, patience=5, min_lr=1e-6)
              if cfg.get("SCHED", "none") == "plateau" else None)
     cw, la_shift = None, None
+    # Class imbalance: class-weighted CE (sqrt / inv) or logit-adjusted CE (la).
     if cfg.get("CW", False):
         mode = cfg.get("CW_MODE", "sqrt")
         if mode == "la":
@@ -752,6 +786,7 @@ def train_task(method, model, loaders, cfg, num_classes, resume_path=None, resum
     history = []
     t_start = time.time()
     start_epoch, every = 1, 60.0 * float(cfg.get("RESUME_MIN", 15.0))
+    # Resume inside this task (model, optimizer, scheduler, best model, patience, RNG and loader states).
     if resume_path and os.path.exists(resume_path):
         ck = torch.load(resume_path, map_location=DEVICE, weights_only=False)
         if ck.get("sig") != resume_sig:
@@ -800,13 +835,16 @@ def train_task(method, model, loaders, cfg, num_classes, resume_path=None, resum
             x, y = x.to(DEVICE, non_blocking=True), y.to(DEVICE, non_blocking=True)
             opt.zero_grad(set_to_none=True)
             out = model(x)
+            # Task loss: the method may replace it; otherwise CE with the recipe's weights / smoothing.
             loss_ce = method.task_loss(out, y)
             if loss_ce is None:
                 logits = out + la_shift if la_shift is not None else out
                 loss_ce = nn.functional.cross_entropy(logits, y, weight=cw, label_smoothing=ls)
+            # Regularisation term of the CL method (e.g. the DyWM / EWC quadratic penalty).
             pen = method.penalty(model, x, y, out)
             loss = loss_ce if pen is None else loss_ce + pen
             loss.backward()
+            # Hook between backward and step (e.g. PackNet gradient masks).
             method.after_backward(model)
             if clip > 0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
@@ -827,6 +865,7 @@ def train_task(method, model, loaders, cfg, num_classes, resume_path=None, resum
         print(f"Epoch [{epoch}/{cfg['EPOCHS']}]  Train Loss: {rec['train_loss']:.4f}  Val Loss: {val_loss:.4f}  "
               f"Val Acc: {val_acc:.2f}%  Val Macro-F1: {val_f1:.2f}%{extra}")
         print(f"Epoch time: {rec['sec']:.2f} sec    GPU Peak Memory: {_peak_mb():.2f} MB")
+        # Model selection on validation macro-F1 only; the test split is never used for training decisions.
         if val_f1 > best_f1:
             print(f"Validation Macro-F1 improved {max(best_f1, 0):.2f}% -> {val_f1:.2f}%")
             best_f1, best_acc, best_epoch, patience = val_f1, val_acc, epoch, 0
@@ -839,12 +878,14 @@ def train_task(method, model, loaders, cfg, num_classes, resume_path=None, resum
                 print(f"\nEarly stopping triggered at epoch {epoch} "
                       f"(no Val Macro-F1 improvement in {cfg['PATIENCE']} epochs).")
                 break
+        # Periodic resume checkpoint (every RESUME_MIN minutes).
         if resume_path and time.time() - last_save >= every:
             sys.stdout.flush()                               # log lines of this epoch reach log.txt first
             _save(epoch, False)
             last_save = time.time()
             print(f" [RESUME] state saved after epoch {epoch}")
         sys.stdout.flush()
+    # Continue with the best epoch's weights.
     model.load_state_dict(best_state)
     _save(len(history) and history[-1]["epoch"], True)
     return {"best_epoch": best_epoch, "best_val_f1": best_f1, "best_val_acc": best_acc,
@@ -1005,6 +1046,7 @@ class _Run:
             for k in METRICS:
                 self.R["val"][k][t][j] = mv[k]
                 self.R["test"][k][t][j] = m[k]
+            # Test predictions and probabilities of every (checkpoint, domain) pair, for paired significance tests.
             np.savez_compressed(os.path.join(self.res_dir, "preds", f"t{t + 1}_{dj}.npz"),
                                 y_true=yt.astype(np.int16), y_pred=yp.astype(np.int16),
                                 probs=pr.astype(np.float16))
@@ -1047,6 +1089,7 @@ class _Run:
         tmp = self.summary_path + ".tmp"
         with open(tmp, "w") as fh:
             json.dump(summary, fh, indent=1)
+        # Atomic write: summary.json exists only for finished runs (aggregate_results.py relies on it).
         os.replace(tmp, self.summary_path)      # atomic: summary exists only if the run finished
         print(f"\nSaved detailed continual learning metrics to: {self.summary_path}")
         print(f"===== DONE: {datetime.datetime.now().isoformat(timespec='seconds')} =====")
@@ -1077,6 +1120,7 @@ def run_sequence(method, cfg):
     if not do_eval and os.path.exists(run.train_info_path) and json.load(open(run.train_info_path)).get("complete"):
         print(f"[SKIP] already trained (run test.py next): {run.train_info_path}")
         return None
+    # Resume is active only when checkpoints are saved (it is off for Optuna trials, SAVE_CKPT=0).
     resuming = cfg.get("RESUME", True) and cfg.get("SAVE_CKPT", True) and (os.path.exists(os.path.join(run.ckpt_dir, "resume_seq.pt")) or
                                             os.path.exists(os.path.join(run.ckpt_dir, "resume_task.pt")))
     if resuming:
@@ -1086,6 +1130,7 @@ def run_sequence(method, cfg):
 
 
 def _train_sequence(run, do_eval):
+    """All tasks of one block, in order; continues from resume_seq.pt / resume_task.pt if present."""
     method, cfg = run.method, run.cfg
     run.header("TRAINING" if not do_eval else "TRAINING + EVALUATION")
     model, T = run.model, run.T
@@ -1125,16 +1170,20 @@ def _train_sequence(run, do_eval):
         print(f"\n[Task {t + 1}/{T}] Training on {run.names[t]} ...")
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
+        # 1) method preparation for task t (e.g. freezing, new prompts / heads)
         method.begin_task(model, t, dom, run.loaders[dom])
+        # 2) training on the new domain
         info = train_task(method, model, run.loaders[dom], cfg, run.C,
                           resume_path=task_path if use_resume else None, resume_sig={**sig, "task": t})
         save_curves(info["history"], info["best_epoch"],
                     f"{run.tag} {run.backbone} | {run.case} o{run.order} s{run.seed} | Task {t + 1} - {run.names[t]}",
                     os.path.join(run.res_dir, "figs", f"task{t + 1}_{dom}"))
+        # 3) optional extra phase (e.g. PackNet prune + retrain, DUCT merging, GC2 stage 2)
         post = method.post_train(model, t, dom, run.loaders[dom], cfg, run.C, is_last=(t == T - 1))
         if post:
             info["post_train"] = post
             info["train_time_sec"] += post.get("train_time_sec", 0.0)
+        # 4) consolidation after the task (e.g. Fisher + tau for DyWM, anchors for EWC)
         method.end_task(model, t, dom, run.loaders[dom], is_last=(t == T - 1))
         peak = _peak_mb()
         peak_all = max(peak_all, peak)
@@ -1159,9 +1208,11 @@ def _train_sequence(run, do_eval):
         with open(run.train_info_path, "w") as fh:          # progressive: test.py reads train time from here
             json.dump({"tasks": per_task, "peak_gpu_mem_mb": peak_all, "complete": t == T - 1,
                        "config": cfg, "hparams": method.hparams(), "env": env_info()}, fh, indent=1)
+        # 5) evaluation of this checkpoint on ALL domains (fills row t of R)
         if do_eval:
             run.evaluate(t)
         if use_resume:
+            # Task-level resume point: everything needed to start the next task after a kill.
             _atomic_save({"sig": sig, "t_done": t, "model": model.state_dict(), "method": _method_state(method),
                           "per_task": per_task, "peak_all": peak_all, "R": run.R, "final_test": run.final_test,
                           "infer_time": run.infer_time, "infer_n": run.infer_n, "rng": _rng_state(),
@@ -1193,6 +1244,7 @@ def _clear_resume(run):
             os.remove(p)
 
 
+# Test-only path (test.py): rebuild R from the saved task checkpoints.
 def evaluate_sequence(method, cfg, overwrite=False):
     """Test only: rebuild R[t][j] from the saved task checkpoints (saved_models/.../task{t}.pth).
     Training statistics (time, best epochs) are read from results/.../train_info.json."""

@@ -1,6 +1,6 @@
 """
-Leakage checker + group-aware (patient/lesion-level) splitter for the DIL
-datasets used by ViM-STR-EWC.
+check_split_leakage.py -- leakage checker + group-aware (patient/lesion-level) splitter for the DIL
+datasets of this study (standalone; does not import common.py).
 
 MODE=check  -- scan an existing <split_dir>/{train,val,test}/<class>/ tree
     * exact duplicates across splits (identical file bytes, MD5)
@@ -28,7 +28,9 @@ MODE=group_split  -- build a NEW stratified split where all images of the
     Images whose name is NOT in the CSV (e.g. augmented copies stored in the
     source folder) are listed and EXCLUDED -- augmentation must happen only
     on the training split, at training time.
-  Then point SPLIT_DATASET for that domain (train/test scripts) to OUT.
+  Note: the training pipeline (common.py) already splits HAM10000 by lesion_id
+  itself (splits/<domain>_s<seed>.json); this mode is a standalone tool for
+  building and inspecting a grouped split as image folders.
 """
 
 import os
@@ -72,6 +74,7 @@ def md5(path):
     return h.hexdigest()
 
 
+# 8x8 average hash: identical for resized / re-encoded copies of the same image.
 def ahash(path, size=8):
     img = Image.open(path).convert("L").resize((size, size), Image.BILINEAR)
     a = np.asarray(img, dtype=np.float32)
@@ -108,6 +111,7 @@ def check(split_dir, near_dist=0):
     print(f"{'TOTAL':<28}" + "".join(f"{sum(counts[s].values()):>8}" for s in splits))
 
     def report(groups, title):
+        # the same image in more than one split = leakage
         cross = [g for g in groups.values() if len({x[0] for x in g}) > 1]
         within = [g for g in groups.values() if len(g) > 1 and len({x[0] for x in g}) == 1]
         label_conflict = [g for g in groups.values() if len({x[1] for x in g}) > 1]
@@ -217,6 +221,7 @@ def group_split(source, out, csv_path, img_col, group_col, train, val, test, see
 
     # 1) test fold
     k_test = max(2, int(round(1.0 / test)))
+    # 1) test fold, 2) val fold from the rest; groups never cross folds, classes stay stratified
     sgkf = StratifiedGroupKFold(n_splits=k_test, shuffle=True, random_state=seed)
     rest_idx, test_idx = next(sgkf.split(idx_all, y, g))
     # 2) val fold from the rest
@@ -226,6 +231,7 @@ def group_split(source, out, csv_path, img_col, group_col, train, val, test, see
     tr_rel, va_rel = next(sgkf2.split(rest_idx, y[rest_idx], g[rest_idx]))
     train_idx, val_idx = rest_idx[tr_rel], rest_idx[va_rel]
 
+    # safety check: no group in two splits
     assert not (set(g[train_idx]) & set(g[test_idx])), "group leak train/test"
     assert not (set(g[train_idx]) & set(g[val_idx])), "group leak train/val"
     assert not (set(g[val_idx]) & set(g[test_idx])), "group leak val/test"

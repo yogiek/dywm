@@ -1,5 +1,5 @@
 """
-Efficiency benchmark: every method measured the SAME way on ONE idle GPU, with its own training script and recipe.
+benchmark_efficiency.py -- efficiency benchmark: every method measured the SAME way on ONE idle GPU, with its own training script and recipe.
 
 For each method its real training script is run on a fixed small workload (breast, order 1, seed 0, EPOCHS
 epochs per domain, no early stopping, no checkpoints) with timers around the method hooks, then the final model
@@ -22,8 +22,8 @@ The GPU must be idle (the script warns when other processes use it). Methods tha
 (baselines) are benchmarked there with the same script; all JSONs go to results/efficiency/ and TABLE=1 merges
 them (copy the JSONs of the other folder first).
 
-  CUDA_VISIBLE_DEVICES=0 python benchmark_efficiency.py METHODS=vim_base-dywm,vim_base-finetune      # disertasi, env vim
-  CUDA_VISIBLE_DEVICES=0 python benchmark_efficiency.py METHODS=vit_b16-duct,dinov2_b-uniprompt      # baseline, env uniprompt
+  CUDA_VISIBLE_DEVICES=0 python benchmark_efficiency.py METHODS=vim_base-dywm,vim_base-finetune      # Vision Mamba env
+  CUDA_VISIBLE_DEVICES=0 python benchmark_efficiency.py METHODS=vit_b16-duct,dinov2_b-uniprompt      # baseline env
   python benchmark_efficiency.py LIST=1          # the known methods
   python benchmark_efficiency.py TABLE=1         # results/efficiency/efficiency_table.csv (+ .md)
 Options: EPOCHS=3 (per domain), CASE=breast, EXTRA="..." (added to every training command)
@@ -39,13 +39,13 @@ import time
 
 # label -> (script, extra args, scale of post_train time to the real recipe or None)
 ENTRIES = {
-    # ---- Vision Mamba family (folder disertasi, env vim)
+    # ---- Vision Mamba family (this repository, Vision Mamba environment)
     "vim_base-dywm":         ("train_dywm.py", "", None),
     "vim_base-dywm_notau":   ("train_dywm.py", "GAMMA=0", None),
     "vim_base-finetune":     ("train_finetune.py", "BACKBONE=vim_base RECIPE=max", None),
     "vim_base-ewc":          ("train_ewc.py", "BACKBONE=vim_base RECIPE=max", None),
     "vim_base-mambacl":      ("train_mambacl.py", "", None),
-    # ---- baselines (folder baseline)
+    # ---- baselines (baseline folder / environment)
     "resnet50-ewc":          ("train_ewc.py", "BACKBONE=resnet50", None),
     "resnet50-lwf":          ("train_lwf.py", "BACKBONE=resnet50", None),
     "resnet50-packnet":      ("train_packnet.py", "BACKBONE=resnet50", None),
@@ -71,6 +71,7 @@ def cli():
 
 
 # ======================================================================= runner (inside the child process)
+# Runs in a child process: patch common.run_sequence, then execute the method's own training script.
 def runner(script, label, train_args):
     import torch
     import common as C
@@ -82,6 +83,7 @@ def runner(script, label, train_args):
     orig = C.run_sequence
     holder = {"begin": [], "post": [], "end": [], "trainable": []}
 
+    # Wrap the method hooks with GPU-synchronised timers, run the normal sequence, then time inference.
     def patched(method, cfg):
         def wrap(name, key):
             f = getattr(method, name)
@@ -105,6 +107,7 @@ def runner(script, label, train_args):
         holder["inference"] = bench_inference(method, holder["model"], C, torch, sync)
         return summary
 
+    # Training scripts call C.run_sequence(...) by attribute, so the patch takes effect.
     C.run_sequence = patched
     sys.argv = [script] + train_args
     import runpy
@@ -129,6 +132,7 @@ def runner(script, label, train_args):
     print(f"[BENCH] raw measurements -> {OUT_DIR}/raw_{label}.json")
 
 
+# Inference on random 224x224 input: latency at batch 1, throughput and peak memory at batch 64.
 def bench_inference(method, model, C, torch, sync):
     model.eval()
     dev = C.DEVICE
@@ -181,6 +185,7 @@ def finalize(label, post_scale, epochs, case):
     raw = json.load(open(os.path.join(OUT_DIR, f"raw_{label}.json")))
     n = len(raw["end_sec"])
     post = list(raw["post_sec"])
+    #
     if post_scale:                                   # e.g. GC2 stage 2 measured with EPOCHS, real 250 epochs
         post = [p * post_scale / epochs for p in post]
     over = [raw["begin_sec"][i] + post[i] + raw["end_sec"][i] for i in range(n)]
@@ -251,6 +256,8 @@ def main():
         if not os.path.exists(script):
             print(f"[SKIP] {label}: {script} not in this folder")
             continue
+        # Fixed small workload for every method: one block, EPOCHS epochs per domain, no early stopping,
+        # no checkpoints, no resume; TAG=bench keeps it apart from the real results.
         targs = (args.format(EPOCHS=E).split() +
                  [f"CASE={cfg['CASE']}", "ORDER=1", "SEED=0", f"EPOCHS={E}", "PATIENCE=100000", "SAVE_CKPT=0",
                   "SAVE_TASK_CKPT=0", "RESUME=0", "TAG=bench"] + cfg["EXTRA"].split())
@@ -268,6 +275,7 @@ def main():
         bench_res = os.path.dirname(rawd["summary_path"])                 # results/<m>_bench/<bb>/<case>/o1/s0
         top = bench_res.split(os.sep)[:2]
         if len(top) == 2 and top[1].endswith("_bench"):
+            # remove the temporary benchmark run
             shutil.rmtree(os.path.join(*top), ignore_errors=True)
             shutil.rmtree(os.path.join("saved_models", top[1]), ignore_errors=True)
         print(f"[BENCH] {label}: {row['sec_per_epoch']} s/epoch, overhead {row['overhead_sec_per_domain']} s/domain, "
