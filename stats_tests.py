@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-stats_tests.py  --  hypothesis tests of Bab 3.6 (RQ2 and RQ3) from rekap/per_block.csv.
+stats_tests.py  --  pre-specified hypothesis tests of the dissertation (RQ2 and RQ3) from rekap/per_block.csv.
 
 Reads the per-block table written by aggregate_results.py and writes into --out (default rekap/stats/):
 
@@ -47,7 +47,7 @@ DEFAULT_LABELS = (os.path.join(os.path.dirname(os.path.abspath(__file__)), "labe
 COMPARATORS = ["finetune|vim_base", "ewc|resnet50", "lwf|resnet50", "packnet|resnet50",
                "ewc|cnn", "lwf|cnn", "packnet|cnn", "gc2|resnet50",
                "sprompts|vit_b16", "uniprompt|dinov2_b", "mambacl|vim_base"]
-# DUCT (duct|vit_b16) is left out of the progress report: it will be re-trained and verified first
+# DUCT (duct|vit_b16) is not in this list; add it here to include it in the H2d family and the Friedman test
 # tab:ablasi (six variants)
 ABLATIONS = ["dywm_notau|vim_base", "dywm_nocb|vim_base", "dywm_nocb_notau|vim_base",
              "vim_ssm_ewc|vim_base", "vim_proj_ewc|vim_base", "ewc|vim_base"]
@@ -95,6 +95,7 @@ def wilcoxon_exact(d, alternative="two-sided", zero_tol=1e-9):
     total = float(ranks.sum())
     w_minus = total - w_plus
     k = np.rint(2 * ranks).astype(np.int64)         # mid-ranks are multiples of 0.5 -> integers
+    # exact null distribution of 2*W+ by dynamic programming over the (doubled) ranks
     dist = np.zeros(int(k.sum()) + 1)
     dist[0] = 1.0
     for v in k:                                     # each rank enters W+ or not, prob 1/2
@@ -148,6 +149,7 @@ def favours(metric, d_median):
 
 
 # ------------------------------------------------------------------ Friedman / Nemenyi
+# Nemenyi critical value q_alpha (studentized range / sqrt 2; table fallback without SciPy).
 def q_alpha(k, alpha=0.05):
     try:
         from scipy.stats import studentized_range
@@ -301,6 +303,7 @@ def main(argv=None):
 
     # ---------------- H2a, H2b, H2c: DyWM vs ViM-FT
     h2 = []
+    # H2a: DyWM forgets less than ViM-FT (one-sided)
     keys, fa, fb = paired(data, DYWM, VIMFT, "forgetting_f1")
     t = wilcoxon_exact(fa - fb, "less")
     h2.append(dict(hypothesis="H2a", test="forgetting DyWM < ViM-FT (one-sided)", n=len(keys),
@@ -309,6 +312,7 @@ def main(argv=None):
     keys, aa, ab = paired(data, DYWM, VIMFT, "avg_f1")
     db = aa - ab
     ni = {}
+    # H2b: non-inferiority of Avg macro-F1 with margin delta: test d + delta > 0
     for delta in DELTAS:
         t = wilcoxon_exact(db + delta, "greater")
         ni[delta] = t["p"] < ALPHA
@@ -316,6 +320,7 @@ def main(argv=None):
                        test=f"non-inferiority: d_b + {delta:g} > 0 (one-sided)", n=len(keys),
                        mean_dywm=float(aa.mean()), mean_vimft=float(ab.mean()), median_diff=float(np.median(db)),
                        w_plus=t["w_plus"], p=t["p"], r_rb=t["r_rb"], reject_H0=t["p"] < ALPHA))
+    # H2c: superiority, tested only if H2b (delta 1) is rejected (fixed-sequence procedure)
     if ni[DELTAS[0]]:
         t = wilcoxon_exact(db, "greater")
         h2.append(dict(hypothesis="H2c", test="superiority: d_b > 0 (one-sided, fixed sequence)", n=len(keys),
@@ -330,6 +335,7 @@ def main(argv=None):
                                                               "H0 not rejected" if "p" in r else "not tested")))
 
     # ---------------- H2d: DyWM vs comparators (Holm per metric)
+    # H2d: DyWM vs every comparator, two-sided, Holm per metric
     present = [c for c in COMPARATORS if c in data]
     absent = [c for c in COMPARATORS if c not in data]
     h2d = comparison_rows(data, present, H2D_METRICS, "H2d", labels)
@@ -344,6 +350,7 @@ def main(argv=None):
                             n="", p="", decision=f"H0 rejected for {nrej}/{len(rs)} (DyWM better in {nfav})"))
 
     # ---------------- H3: ablation (Holm per metric)
+    # H3: DyWM vs every ablation variant, two-sided, Holm per metric
     h3 = comparison_rows(data, ABLATIONS, H3_METRICS, "H3", labels)
     write_csv(os.path.join(a.out, "h3_ablation.csv"), h3)
     for r in h3:
@@ -390,6 +397,7 @@ def main(argv=None):
     write_csv(os.path.join(a.out, "per_case.csv"), pc)
 
     # ---------------- Friedman / Nemenyi on complete methods (DyWM + comparators with 24 blocks)
+    # Friedman / Nemenyi only on methods with all 24 blocks
     fr_methods = [DYWM] + [c for c in present if len(data[c]) == N_FULL]
     left_out = [c for c in present if len(data[c]) != N_FULL]
     fr = friedman(data, fr_methods, "avg_f1")

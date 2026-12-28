@@ -29,7 +29,7 @@ Output (--out, default rekap/rq4/):
   h4a.csv  spearman_blocks.csv  h4b.csv  mcnemar.csv  rq4_summary.txt
   tab_h4a.tex  tab_h4b.tex  rq4_tables.tex (both)  rq4_recall_heatmap.png (final recall per class)
 
-Usage (in disertasi/, next to stats_tests.py):
+Usage (in the repository root, next to stats_tests.py):
   python rq4_perclass.py
   python rq4_perclass.py --root results --out rekap/rq4 --labels labels.json
 """
@@ -44,12 +44,13 @@ from collections import defaultdict
 
 import numpy as np
 
+# Method keys are "<method_tag>|<backbone>" (folder names under results/).
 DYWM = "dywm|vim_base"
 VIMFT = "finetune|vim_base"
 COMPARATORS = ["finetune|vim_base", "ewc|resnet50", "lwf|resnet50", "packnet|resnet50",
                "ewc|cnn", "lwf|cnn", "packnet|cnn", "gc2|resnet50",
                "sprompts|vit_b16", "uniprompt|dinov2_b", "mambacl|vim_base"]
-# DUCT (duct|vit_b16) is left out of the progress report: it will be re-trained and verified first
+# DUCT (duct|vit_b16) is not in this list; add it here to include it in H4b
 EXTRA = ["ewc|vim_base", "dywm_nocb|vim_base", "dywm_notau|vim_base", "dywm_nocb_notau|vim_base",
          "vim_ssm_ewc|vim_base", "vim_proj_ewc|vim_base"]          # read too (descriptive / figures), not in H4b
 ALPHA = 0.05
@@ -74,6 +75,7 @@ def _midranks(a):
     return r
 
 
+# Exact Wilcoxon signed-rank test (zeros dropped, mid-ranks for ties), same as stats_tests.py.
 def wilcoxon_exact(d, alternative="two-sided", zero_tol=1e-9):
     d = np.asarray(d, dtype=float)
     d = d[~np.isnan(d)]
@@ -143,6 +145,7 @@ def per_class(y, p, C):
     return rec, f1
 
 
+# Per-class recall / F1 of every (checkpoint k, domain j) of one block, from the saved predictions.
 def read_block(d):
     S = json.load(open(os.path.join(d, "summary.json")))
     doms, classes = S["domains"], S["classes"]
@@ -176,6 +179,7 @@ def block_rows(method, key, B):
         for c in range(C):
             if np.isnan(B["REC"][T - 1, i, c]):
                 continue
+            # per-class forgetting (recall and F1) of class c on old domain i
             fr = float(np.nanmax(B["REC"][i:T - 1, i, c]) - B["REC"][T - 1, i, c])
             ff = float(np.nanmax(B["F1"][i:T - 1, i, c]) - B["F1"][T - 1, i, c])
             rows.append(dict(method=method, case=key[0], order=key[1], seed=key[2], old_domain=dom,
@@ -382,6 +386,7 @@ def main(argv=None):
                                        train_share=float(B["share"][dom][c]),
                                        minority=bool(B["share"][dom][c] < 1.0 / B["C"]),
                                        recall_final=float(B["REC"][B["T"] - 1, j, c])))
+        # per block: mean forgetting over minority and over majority (domain, class) pairs
         mi = [r for r in rows if r["minority"]]
         ma = [r for r in rows if not r["minority"]]
         minmaj.append(dict(method=method, case=key[0], order=key[1], seed=key[2],
@@ -403,6 +408,7 @@ def main(argv=None):
         mm[r["method"]][(r["case"], r["order"], r["seed"])] = r
 
     out_txt = []
+    # H4a: within ViM-FT, do minority classes forget more than majority classes?
     # ---------------- H4a (ViM-FT)
     h4a = []
     for metric in ("rec", "f1"):
@@ -428,6 +434,7 @@ def main(argv=None):
               [dict(method=r["method"], case=r["case"], order=r["order"], seed=r["seed"], rho_rec=r["rho_rec"],
                     rho_f1=r["rho_f1"], n_pairs=r["n_pairs"]) for r in minmaj if r["method"] == VIMFT])
 
+    # H4b: does DyWM forget less on minority classes than each comparator (Holm per metric)?
     # ---------------- H4b (DyWM vs comparators, minority forgetting)
     h4b = []
     for metric in ("rec", "f1"):
@@ -468,6 +475,7 @@ def main(argv=None):
         if not ok:
             continue
         y, p1, p2 = np.concatenate(yb), np.concatenate(pa_), np.concatenate(pb_)
+        # discordant pairs for McNemar
         b = int(np.sum((p1 == y) & (p2 != y)))           # DyWM right, ViM-FT wrong
         c = int(np.sum((p1 != y) & (p2 == y)))
         p = mcnemar_exact(b, c)

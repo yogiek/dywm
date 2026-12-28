@@ -1,5 +1,5 @@
 """
-DyWM (proposed): Dynamics-Weighted Mamba regularisation for domain-incremental medical image classification.
+train_dywm.py -- DyWM (proposed): Dynamics-Weighted Mamba regularisation for domain-incremental medical image classification.
 Same splits / seeds / orders / evaluation as every method (common.py); performance recipe RECIPE=max.
 
 Penalty while learning task t:
@@ -15,8 +15,9 @@ Penalty while learning task t:
 Variants (ablations use the SAME recipe / lambda as DyWM):
   DyWM            SCOPE=full GAMMA=<tuned>      method name "dywm"
   DyWM w/o tau    SCOPE=full GAMMA=0            "dywm_notau"
-  ViM-SSM-EWC     SCOPE=ssm  GAMMA=0            "vim_ssm_ewc"   (conv1d + A, B, C, Delta; former ViM-STR-EWC)
+  ViM-SSM-EWC     SCOPE=ssm  GAMMA=0            "vim_ssm_ewc"   (conv1d + A, B, C, Delta)
   ViM-Proj-EWC    SCOPE=proj GAMMA=0            "vim_proj_ewc"
+  CLASS_BALANCED=0 (any variant)                name + "_nocb"   (standard Fisher, not class-balanced)
   (ViM-EWC = train_ewc.py on vim_base, ViM-FT = train_finetune.py)
 
   python train_dywm.py CASE=breast ORDER=1 SEED=0                       # lambda/gamma from configs (Optuna)
@@ -32,6 +33,7 @@ import common as C
 import dywm_core as D
 
 
+# Result-folder name of a variant (results/<name>/...).
 def method_name(scope, gamma, class_balanced=True):
     if scope == "full":
         name = "dywm" if float(gamma) != 0 else "dywm_notau"
@@ -49,6 +51,7 @@ class DyWM(C.CLMethod):
         self.fisher_mode, self.class_balanced = fisher_mode, bool(class_balanced)
         self.fisher_max, self.tau_max = int(fisher_max), int(tau_max)
         self.name = name or method_name(scope, gamma, class_balanced)
+        # F: accumulated weighted Fisher per parameter; star: anchor weights theta*; tau_log: tau percentiles per task
         self.F, self.star, self.tau_log = None, None, []
 
     def hparams(self):
@@ -61,6 +64,7 @@ class DyWM(C.CLMethod):
     def setup(self, domains, loaders, classes, res_dir):
         self.nc, self.res_dir = len(classes), res_dir
 
+    # Parameters covered by the penalty: trainable parameters whose group is in the chosen scope.
     def _names(self, model):
         keep = set(D.SCOPES[self.scope])
         return [n for n, p in model.named_parameters() if p.requires_grad and D.group_of(n) in keep]
@@ -79,6 +83,7 @@ class DyWM(C.CLMethod):
         if self.F is not None:
             print(f"  [DyWM] task {t + 1}: penalty active (lambda={self.lam:g})", flush=True)
 
+    # Quadratic penalty (lambda/2) * sum F * (theta - theta*)^2; inactive during the first task.
     def penalty(self, model, images, labels, outputs):
         if self.F is None or self.lam == 0:
             return None
@@ -89,6 +94,7 @@ class DyWM(C.CLMethod):
                 loss = loss + (f * (p - self.star[n]) ** 2).sum()
         return 0.5 * self.lam * loss
 
+    # After every task except the last: compute the importance of each parameter for this task.
     def end_task(self, model, t, domain, loaders, is_last):
         if is_last:
             return
@@ -96,11 +102,14 @@ class DyWM(C.CLMethod):
         names = set(self._names(model))
         print(f"  [DyWM] task {t + 1}: Fisher on {self.fisher_max or 'all'} training images "
               f"({self.fisher_mode}, class-balanced={self.class_balanced}) ...", flush=True)
+        # 1) class-balanced true Fisher on the non-augmented training images, normalised per group
         Fk = D.group_normalise(D.fisher(model, loaders["train_noaug"].dataset, names, self.nc, self.fisher_mode,
                                         self.class_balanced, self.fisher_max, seed=1234 + t))
         if self.gamma != 0:
+            # 2) memory length tau from the mean step size Delta (first TAU_MAX training images)
             dm = D.mean_delta(model, loaders["train_noaug"], self.tau_max)
             tau = D.tau_of(model, dm)
+            # 3) DyWM weights w = (tau / GM(tau))^gamma, clipped, mean 1, multiplied into the Fisher
             W = D.dywm_weights(model, tau, self.gamma, self.c)
             for n in Fk:
                 if n in W:
@@ -112,6 +121,7 @@ class DyWM(C.CLMethod):
             self.tau_log.append({"task": t + 1, "log10_tau_p5_p50_p95": q})
             print(f"  [DyWM] tau (tokens) p5/p50/p95 = {10 ** q[0]:.3g} / {10 ** q[1]:.3g} / {10 ** q[2]:.3g}",
                   flush=True)
+        # 4) accumulate over tasks; the anchor is the model after the current task
         self.F = Fk if self.F is None else {n: self.F[n] + Fk[n] for n in Fk}
         self.star = {n: p.detach().clone() for n, p in model.named_parameters() if n in self.F}
         stats = {}
@@ -124,6 +134,7 @@ class DyWM(C.CLMethod):
               f"  ({time.time() - t0:.0f}s)", flush=True)
 
 
+# Value from the command line, otherwise the locked Optuna value in configs/<fname>[case][backbone].
 def resolve(cfg, key, fname, field):
     if cfg[key] is not None:
         return float(cfg[key])
@@ -142,6 +153,7 @@ if __name__ == "__main__":
                      "FISHER_MODE": "true", "CLASS_BALANCED": True, "FISHER_MAX": 0, "TAU_MAX": 2000})
     cfg = C.parse_cli(defaults)
     lam = resolve(cfg, "DYWM_LAMBDA", "dywm.json", "lambda")
+    # Ablations reuse the tuned lambda; the scope variants always use gamma = 0.
     gamma = resolve(cfg, "GAMMA", "dywm.json", "gamma") if cfg["SCOPE"] == "full" else 0.0
     if cfg["SCOPE"] != "full" and cfg["GAMMA"] not in (None, 0, 0.0):
         print("[WARN] GAMMA ignored: tau weighting is only defined for SCOPE=full")

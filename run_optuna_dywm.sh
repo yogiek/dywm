@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Optuna DyWM (20 trials per case, order 1 seed 0, validation only), one case after another.
+# run_optuna_dywm.sh -- Optuna DyWM (20 trials per case, order 1 seed 0, validation only), one case after another.
 # Interrupted? Run the same command again: the sqlite study in configs/ resumes.
 #   tmux new -s optuna
 #   bash run_optuna_dywm.sh                    # breast -> skin -> blood

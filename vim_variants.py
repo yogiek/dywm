@@ -1,23 +1,23 @@
 """
-Vision Mamba variant registry shared by trainvimstrewc.py, testvimstrewc.py
-and optuna_vimstrewc.py.
+vim_variants.py -- Vision Mamba variant registry used by vim_backbone.py.
 
-    MODEL=tiny   ->  Vim-Ti  (embed 192, depth 24, ~7M params)
-    MODEL=small  ->  Vim-S   (embed 384, depth 24, ~26M params)
-    MODEL=base   ->  Vim-B   (embed 768, depth 24, ~98M params)   [default, = v1]
+    vim_tiny   ->  Vim-Ti  (embed 192, depth 24, ~7M params)
+    vim_small  ->  Vim-S   (embed 384, depth 24, ~26M params)
+    vim_base   ->  Vim-B   (embed 768, depth 24, ~98M params)   [used in this study]
 
 ImageNet checkpoints (HuggingFace, hustvl/Vim-<size>-midclstok) -- put them in
 pretrained/:
     tiny : vim_t_midclstok_76p1acc.pth   (or the "+" version vim_t_midclstok_ft_78p3acc.pth)
     small: vim_s_midclstok_80p5acc.pth   (or vim_s_midclstok_ft_81p6acc.pth)
     base : vim_b_midclstok_81p9acc.pth
-Override with PRETRAINED=<path> on the command line if you use another file.
+Override with the environment variable VIM_PRETRAINED=<path> if you use another file.
 
 Note: in the official repo the tiny/small factory functions are named
 "..._with_midclstok_div2" while base is "..._with_middle_cls_token_div2";
 both spellings are tried, so either repo version works.
 """
 
+# hustvl/Vim model definitions (the vim/ folder of the official repository must be on PYTHONPATH)
 import vim.models_mamba as _mm
 
 _PREFIX = {
@@ -25,6 +25,7 @@ _PREFIX = {
     "small": "vim_small_patch16_224_bimambav2_final_pool_mean_abs_pos_embed_with_",
     "base":  "vim_base_patch16_224_bimambav2_final_pool_mean_abs_pos_embed_with_",
 }
+# the two spellings of the factory name in different versions of the official repo
 _SUFFIXES = ("middle_cls_token_div2", "midclstok_div2")
 
 DEFAULT_PRETRAINED = {

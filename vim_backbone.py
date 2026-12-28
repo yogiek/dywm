@@ -1,8 +1,8 @@
 """
-Vision Mamba backbone for common.py (BACKBONE=vim_tiny | vim_small | vim_base).
+vim_backbone.py -- Vision Mamba backbone for common.py (BACKBONE=vim_tiny | vim_small | vim_base).
 
-Uses YOUR vim_variants.py (build_vim, default_pretrained, check_variant), which must sit
-in the same folder. ImageNet weights are loaded for every key with a matching shape;
+Uses vim_variants.py (build_vim, default_pretrained, check_variant) from the same folder and the
+hustvl/Vim code in vim/ (on PYTHONPATH). ImageNet weights are loaded for every key with a matching shape;
 the classification head is new (num_classes outputs) and trained from scratch.
 GFLOPs are counted analytically (thop cannot see Mamba's fused CUDA kernels).
 """
@@ -26,6 +26,7 @@ def build(size, num_classes, pretrained=True, path=None):
     state = torch.load(path, map_location="cpu")
     state = state.get("model", state)
     own = model.state_dict()
+    # load every ImageNet tensor whose name and shape match; the new head keeps its random init
     keep = {k: v for k, v in state.items() if k in own and v.shape == own[k].shape}
     skipped = [k for k in state if k not in keep]
     model.load_state_dict(keep, strict=False)
@@ -36,6 +37,7 @@ def build(size, num_classes, pretrained=True, path=None):
     return model
 
 
+# Token sequence length seen by the Mamba layers (patches + class token), measured with a hook.
 def _seq_len(model, img_size):
     seq = {}
     layers = getattr(model, "layers", None)
@@ -75,6 +77,7 @@ def count_gmacs(model, img_size=224):
         d_inner, d_model = m.out_proj.in_features, m.out_proj.out_features
         d_state, dt_rank, d_conv = m.A_log.shape[-1], m.dt_proj.in_features, m.conv1d.kernel_size[0]
         n_dir = 2 if hasattr(m, "x_proj_b") else 1
+        # per Mamba block: in_proj + out_proj (shared) + per direction conv1d, x_proj, dt_proj and the scan
         total += L * m.in_proj.in_features * m.in_proj.out_features + L * d_inner * d_model
         total += n_dir * L * (d_inner * d_conv + d_inner * m.x_proj.out_features + dt_rank * d_inner
                               + 9 * d_inner * d_state)

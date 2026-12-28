@@ -1,5 +1,5 @@
 """
-RQ1 -- forgetting attribution per Vision Mamba component (evaluation only, no training).
+rq1_attribution.py -- RQ1: forgetting attribution per Vision Mamba component (evaluation only, no training).
 
 For every block (case, order, seed) and every OLD domain i (i < T):
   theta_i = model right after learning domain i      (task{i}.pth)
@@ -42,6 +42,7 @@ from sklearn.metrics import f1_score
 import common as C
 import dywm_core as DC
 
+# Scopes of the RQ3 ablations, restored together.
 SCOPE_SETS = {"scope_proj": ["in_proj", "out_proj"],
               "scope_ssm": ["conv1d", "x_proj", "dt_proj", "A_log"]}
 SSM_GROUPS = ("conv1d", "x_proj", "dt_proj", "A_log", "D")
@@ -68,6 +69,7 @@ def parse_list(v, allv):
 
 
 @torch.no_grad()
+# Load one split once (optionally onto the GPU): many hybrids are evaluated on the same images.
 def cache_split(domain, seed, backbone, c2i, batch, split, to_gpu):
     ld = C.make_loaders(domain, seed, backbone, c2i, batch)[split]
     xs, ys = [], []
@@ -118,6 +120,7 @@ def run_block(cfg, case, order, seed, model, classes, out_dir):
     sizes = {}
     for n in names:
         sizes[grp[n]] = sizes.get(grp[n], 0) + states[-1][n].numel()
+    # pool for the random controls: every non-head floating-point parameter
     pool = [n for n in names if grp[n] != "head" and states[-1][n].is_floating_point()]
     pool_total = sum(states[-1][n].numel() for n in pool)
 
@@ -138,6 +141,7 @@ def run_block(cfg, case, order, seed, model, classes, out_dir):
     summ = None
     sp = os.path.join(res_dir, "summary.json")
     if os.path.exists(sp):
+        # values from training, to check that this evaluation reproduces them
         summ = json.load(open(sp))["matrix"][split]["f1_macro"]
 
     rows = []
@@ -150,6 +154,7 @@ def run_block(cfg, case, order, seed, model, classes, out_dir):
         acc_ref, f1_ref = evaluate(model, X, Y, nc, cfg["BATCH"])
         model.load_state_dict(final, strict=True)
         acc_fin, f1_fin = evaluate(model, X, Y, nc, cfg["BATCH"])
+        # forgetting of old domain i = F1 right after learning it - F1 of the final model (= -BWT)
         forg = f1_ref - f1_fin
         msg = (f" old domain {i + 1} {di:<9} n={len(Y):5d}  F1 after task {i + 1}: {f1_ref:6.2f}  "
                f"final: {f1_fin:6.2f}  forgetting {forg:+.2f}")
@@ -163,6 +168,7 @@ def run_block(cfg, case, order, seed, model, classes, out_dir):
                 "old_idx": i + 1, "old_domain": di, "f1_ref": f1_ref, "f1_final": f1_fin,
                 "acc_ref": acc_ref, "acc_final": acc_fin, "forgetting_f1": forg}
 
+        # put the listed tensors in place, evaluate, then restore the final weights
         def one(kind, label, target, rep, n_par, swap):
             """swap: list of (name, tensor to put in) ; restores theta_T afterwards."""
             for n, v in swap:
@@ -182,9 +188,11 @@ def run_block(cfg, case, order, seed, model, classes, out_dir):
             r = one(kind, label, label, 0, n_par, [(n, ref[n]) for n in ns])
             line.append(f"{label} {r:+.1f}")
             if cfg["N_RANDOM"] > 0 and kind in ("group", "scope") and label != "head":
+                # size-matched random control: every scalar of the pool is swapped with probability n_par / pool size
                 p = min(1.0, n_par / pool_total)
                 for rep in range(1, cfg["N_RANDOM"] + 1):
                     g = torch.Generator(device=C.DEVICE)
+                    # deterministic seed per (block, domain, set, repetition)
                     g.manual_seed(zlib.crc32(f"{blk}|{i}|{label}|{rep}".encode()))
                     swap, got = [], 0
                     for n in pool:

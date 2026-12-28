@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run Vision Mamba models step by step on a chosen GPU (disertasi docker). Replaces run_vim_main.sh.
+# run_vim.sh -- run the Vision Mamba models (DyWM, its ablations, ViM-FT, ViM-EWC) on a chosen GPU.
 # Needs configs/recipe.json and configs/dywm.json from optuna_dywm.py.
 #
 #   model      what                                             script / args                   sequences
@@ -33,12 +33,14 @@ ORDERS=${ORDERS:-}                                   # empty = all orders of the
 EWC_GRID=${EWC_GRID:-"100 1000 10000 100000 1000000"}
 export DIL_SEEDS=${DIL_SEEDS:-"0,1,2"}
 SEED_LIST=${DIL_SEEDS//,/ }
+# All ViM models: same backbone, tuned "max" recipe, task checkpoints kept (needed for RQ1 / analyses).
 COMMON_ARGS="BACKBONE=$BB RECIPE=max SAVE_TASK_CKPT=1 ${EXTRA:-}"
 mkdir -p logs locks
 LOG=logs/vim_gpu${GPU}_$(date +%Y%m%d_%H%M).txt
 echo "===== START $(date) | GPU $GPU | $BB | models: $MODELS | cases: $CASES =====" | tee -a $LOG
 nvidia-smi -L 2>/dev/null | tee -a $LOG
 
+# The locked Optuna values must exist; print them so the log records what was used.
 for f in configs/recipe.json configs/dywm.json; do
   [ -f $f ] || { echo "$f missing: run run_optuna_dywm.sh first" | tee -a $LOG; exit 1; }
 done
@@ -90,6 +92,7 @@ orders_of () {
   python -c "import common; print(' '.join(map(str, common.get_orders('$1'))))"
 }
 
+# model name -> script and extra arguments
 for M in $MODELS; do
   case $M in
     dywm)     SCRIPT=train_dywm.py;     ARG="" ;;
@@ -102,6 +105,7 @@ for M in $MODELS; do
     ewc)      SCRIPT=train_ewc.py;      ARG="" ;;
     *) echo "unknown model $M (dywm notau nocb notau_nocb finetune ssm proj ewc)"; exit 1 ;;
   esac
+  # ViM-EWC first needs its own lambda grid (order 1, seed 0, validation); select_lambda.py locks it.
   if [ "$M" == "ewc" ]; then                 # lambda grid (order 1, seed 0, validation) shared by both GPUs
     NG=$(echo $EWC_GRID | wc -w)
     for CASE in $CASES; do for L in $EWC_GRID; do
@@ -121,5 +125,6 @@ for M in $MODELS; do
   done; done; done
 done
 
+# update results/all_runs.csv once at the end (flock: only one process at a time)
 flock locks/result.lock python result.py 2>&1 | tee -a $LOG
 echo -e "\n===== DONE GPU $GPU $(date) =====" | tee -a $LOG

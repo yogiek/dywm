@@ -1,5 +1,5 @@
 #!/bin/bash
-# EWC baseline: CNN5Block and ResNet50 on blood / breast / skin.
+# run_ewc.sh -- EWC baseline: CNN5Block and ResNet50 on blood / breast / skin.
 #   Stage 0  split manifests (once, shared by ALL methods)
 #   Stage 1  lambda grid  (order 1, seed 0, criterion = val macro-F1)
 #   Stage 2  lock lambda  -> configs/ewc_lambda.json
@@ -40,6 +40,7 @@ fi
 
 if [ $STAGE -le 3 ]; then
   for BB in $BACKBONES; do for CASE in $CASES; do
+    # orders of the case from common.py (3 for blood/breast, 2 for skin)
     ORDERS=$(python -c "import common; print(' '.join(map(str, common.get_orders('$CASE'))))") || exit 1
     for ORDER in $ORDERS; do for SEED in $SEED_LIST; do
     echo -e "\n[RUN] $BB $CASE order=$ORDER seed=$SEED" | tee -a $LOG

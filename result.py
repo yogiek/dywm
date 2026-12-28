@@ -1,5 +1,5 @@
 """
-Collect every finished run (results/<method>/<backbone>/<case>/o<order>/s<seed>/summary.json):
+result.py -- collect every finished run (results/<method>/<backbone>/<case>/o<order>/s<seed>/summary.json):
   * results/all_runs.csv        one row per run (input of sig_test.py)
   * results/results_summary.xlsx  Excel workbook (summary, one sheet per model, per-domain,
                                   cross-domain, significance tests if available, protocol info)
@@ -21,6 +21,7 @@ import pandas as pd
 import common as C
 
 # (column, short label, long label)
+# Column groups of the report: (column in all_runs.csv, short label, long label)
 MAIN = [("avg_precision_macro", "Prec", "Avg Precision Macro"),
         ("avg_recall_macro", "Rec", "Avg Recall Macro"),
         ("avg_accuracy", "ACC", "Avg Accuracy"),
@@ -50,6 +51,7 @@ def load_runs(include_grid=False):
              "case": s["case"], "order": s["order"], "seed": s["seed"],
              "domains": " -> ".join(s["domains"]),
              "run_dir": os.path.dirname(p),
+             # one key for the whole split of the block: sig_test.py refuses unpaired comparisons
              "split_key": hashlib.sha1(json.dumps(s["split_hash"], sort_keys=True).encode()).hexdigest()[:16]}
         for m in C.METRICS:
             r[f"avg_{m}"] = te[m]["average"]
@@ -211,6 +213,7 @@ def write_excel(df, dom, summary_txt, summary_num, cross, path):
     o_runs, o_summ = build_oracle(df)
     if o_runs is not None:
         sheets += [("PackNet_oracle", o_summ), ("PackNet_oracle_runs", o_runs)]
+    # results of sig_test.py, if present
     for name, f in [("Stats_Paired", "paired_wilcoxon_ttest.csv"), ("Stats_Friedman", "friedman_nemenyi.csv"),
                     ("Stats_McNemar_summary", "mcnemar_summary.csv"), ("Stats_McNemar", "mcnemar.csv")]:
         fp = os.path.join(C.RESULTS_ROOT, "stats", f)
@@ -222,7 +225,7 @@ def write_excel(df, dom, summary_txt, summary_num, cross, path):
         datetime.datetime.now().isoformat(timespec="seconds"), ",".join(map(str, C.SEEDS)),
         "60/20/20 stratified per class, re-drawn per seed, identical for all methods; HAM10000 by lesion_id",
         "cyclic: 3 domains -> A-B-C, B-C-A, C-A-B; 2 domains (skin) -> A-B, B-A",
-        "Adam lr 1e-4, batch 16, max 300 epochs, early stopping patience 25 on val macro-F1, plain CE, no augmentation",
+        "standard recipe (CNN/ResNet baselines): Adam lr 1e-4, batch 16, max 300 epochs, early stopping patience 25 on val macro-F1, plain CE, no augmentation; Vision Mamba models: RECIPE=max (see config in summary.json)",
         "mean over domains of the final model's test metric",
         "mean_i [ max_{k in [i, T-1]} R[k,i] - R[T,i] ], positive = forgot",
         "mean_i [ R[T,i] - R[i,i] ] (Lopez-Paz & Ranzato 2017), negative = forgot",

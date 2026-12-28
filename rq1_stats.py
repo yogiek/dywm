@@ -1,5 +1,5 @@
 """
-RQ1 statistics on the output of rq1_attribution.py (unit = block, n = 24 when all blocks are done).
+rq1_stats.py -- RQ1 statistics on the output of rq1_attribution.py (unit = block, n = 24 when all blocks are done).
 
 Per block, values are averaged over the old domains of that block. Measures (macro-F1 points):
   abs     = recovery when the set is restored                                 (primary)
@@ -48,6 +48,7 @@ def cli():
     return cfg
 
 
+# Matched-pairs rank-biserial correlation: (W+ - W-) / (W+ + W-).
 def rank_biserial(d):
     d = np.asarray(d, float)
     d = d[d != 0]
@@ -88,6 +89,7 @@ def friedman(mat):
             "kendall_W": float(chi2 / (n * (k - 1))), "mean_rank": ranks.mean(0).tolist(), "CD_0.05": cd}
 
 
+# Critical-difference diagram: groups joined by a bar do not differ significantly (Nemenyi).
 def cd_diagram(names, mean_rank, cd, title, path):
     k = len(names)
     order = np.argsort(mean_rank)
@@ -167,11 +169,13 @@ def main():
     df["forg"] = df["f1_ref" if m == "f1" else "acc_ref"] - df["f1_final" if m == "f1" else "acc_final"]
     key = ["block", "old_idx"]
 
+    # excess recovery = recovery of the set - mean recovery of its size-matched random controls
     main_ = df[df["kind"] != "random"].copy()
     rnd = df[df["kind"] == "random"].groupby(key + ["target"], as_index=False)["rec"].mean()
     rnd = rnd.rename(columns={"rec": "rec_random", "target": "label"})
     main_ = main_.merge(rnd, on=key + ["label"], how="left")
     main_["excess"] = main_["rec"] - main_["rec_random"]
+    # relative recovery only where forgetting is large enough to divide by
     main_["rel"] = np.where(main_["forg"] >= cfg["MIN_FORGET"], 100.0 * main_["rec"] / main_["forg"], np.nan)
 
     # block level: mean over old domains

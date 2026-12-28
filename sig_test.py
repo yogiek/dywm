@@ -1,5 +1,5 @@
 """
-Significance tests on results/all_runs.csv (produced by result.py).
+sig_test.py -- generic significance tests on results/all_runs.csv (produced by result.py).
 
 Design: PAIRED. Every method is run on the same (case, order, seed) with the same
 split manifest, so a "block" = (case, order, seed); n = orders x seeds per case (blood/breast 3 orders, skin 2 orders).
@@ -22,9 +22,10 @@ compare methods within a block, so pooling cases is valid for Friedman).
 
   python sig_test.py                                   # Friedman/Nemenyi only
   python sig_test.py REF=cnn-ewc                       # + Wilcoxon REF vs others
-  python sig_test.py REF=vim-strewc ALT=greater        # one-sided H1: REF better
+  python sig_test.py REF=vim_base-dywm ALT=greater     # one-sided H1: REF better
   python sig_test.py METRICS=avg_f1_macro,forg_f1_macro LABELS=cnn-ewc,resnet50-ewc
-  python sig_test.py REF=vim-strewc MCNEMAR=0          # skip McNemar
+  python sig_test.py REF=vim_base-dywm MCNEMAR=0       # skip McNemar
+The pre-specified hypothesis tests of the dissertation (H2, H3) are in stats_tests.py.
 Outputs (results/stats/): paired_wilcoxon_ttest.csv, friedman_nemenyi.csv,
   mcnemar.csv, mcnemar_summary.csv, cd_*.png  -> rerun result.py to put them in Excel.
 """
@@ -257,6 +258,7 @@ def main():
                 ranks = W.apply(lambda row: pd.Series(
                     stats.rankdata(row.values if lower else -row.values), index=row.index), axis=1)
                 avg_r = ranks.mean().sort_values()
+                # Nemenyi critical difference: methods whose average ranks differ by less than CD are not distinguishable
                 q = Q_ALPHA.get(alpha, Q_ALPHA[0.05])[k - 2] if k <= 10 else np.nan
                 cd = q * np.sqrt(k * (k + 1) / (6.0 * n))
                 print(f"   Friedman chi2 = {stat:.3f}, p = {p:.4g}  |  Nemenyi CD = {cd:.3f}")
