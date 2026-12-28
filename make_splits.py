@@ -1,8 +1,8 @@
 """
-Create (once) and print all split manifests: 9 domains x 5 seeds, 60/20/20, stratified
-per class; HAM10000 grouped by lesion_id. Run this BEFORE any training and check:
+make_splits.py -- create (once) and print all split manifests: every domain x every seed (common.SEEDS),
+60/20/20, stratified per class; HAM10000 grouped by lesion_id. Run this BEFORE any training and check:
   * every class has >= 1 image in val and test for every domain and seed
-  * class sets are identical across the 3 domains of each case
+  * class sets are identical across the domains of each case
 
   python make_splits.py
 """
@@ -16,6 +16,7 @@ def main():
         cls_sets = {}
         for d in doms:
             for s in C.SEEDS:
+                # creates splits/<domain>_s<seed>.json if missing, otherwise loads and verifies it
                 man = C.get_split(d, s, verbose=True)
                 cls_sets[d] = tuple(man["classes"])
                 if s == C.SEEDS[0]:

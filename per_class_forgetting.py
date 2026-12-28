@@ -1,5 +1,6 @@
 """
-Per-class forgetting analysis (RQ4): is forgetting concentrated in minority classes, and does a method reduce it?
+per_class_forgetting.py -- per-class forgetting analysis (RQ4, exploratory version; the tests reported
+in the dissertation are in rq4_perclass.py): is forgetting concentrated in minority classes, and does a method reduce it?
 
 Reads every finished run (summary.json + preds/t<k>_<domain>.npz written after every task) and computes, for each
 (run, domain i, class c):
@@ -23,7 +24,7 @@ Outputs (results/per_class/):
   per_class_long.csv        one row per run x domain x class (recall/F1 per task, final, forgetting, share)
   per_class_blocks.csv      one row per run: mean forgetting / final recall for minority vs majority classes
   per_class_tests.csv       H1a per model and H1b comparisons
-  per_class_by_class.csv    mean forgetting per model x case x class (for the tables/figures in Bab 4)
+  per_class_by_class.csv    mean forgetting per model x case x class (for tables / figures)
 
   python per_class_forgetting.py
   python per_class_forgetting.py ROOTS=results,../baseline/results          # include the CNN/ResNet/GC2 runs
@@ -49,6 +50,7 @@ def cli():
     return a
 
 
+# Per-class recall and F1 (NaN for classes absent from the test split).
 def per_class_scores(y, p, K):
     rec, f1 = np.full(K, np.nan), np.full(K, np.nan)
     for c in range(K):
@@ -66,6 +68,7 @@ def load(roots):
     for root in roots:
         for sp in sorted(glob.glob(os.path.join(root, "*", "*", "*", "o*", "s*", "summary.json"))):
             s = json.load(open(sp))
+            # skip tuning / test runs
             if any(k in s["method_tag"] for k in ("grid", "optuna", "smoke")):
                 continue
             run_dir, doms, classes = os.path.dirname(sp), s["domains"], s["classes"]
@@ -100,6 +103,7 @@ def load(roots):
                             r[f"{mname}_t{t + 1}"] = seq[t]
                         r[f"{mname}_final"] = seq[-1]
                         if i < T - 1 and not np.isnan(seq[-1]):
+                            # forgetting of class c on domain i: best value before the last task minus the final value
                             r[f"{mname}_forg"] = np.nanmax(seq[i:T - 1]) - seq[-1]
                         else:
                             r[f"{mname}_forg"] = np.nan
@@ -127,6 +131,7 @@ def main():
         sys.exit("No runs with per-task predictions found.")
     if a["MINORITY"] != "share<1/K":
         sys.exit("Only MINORITY=share<1/K is implemented")
+    # minority rule fixed before the analysis: training share < 1/K
     df["minority"] = df["share"] < 1.0 / df["K"]
     df.to_csv(os.path.join(a["OUT"], "per_class_long.csv"), index=False)
     M = a["METRIC"]
@@ -143,6 +148,7 @@ def main():
             b[f"final_{lab}"] = sub[f"{M}_final"].mean() if len(sub) else np.nan
         ok = fg.dropna(subset=["share"])
         ok = ok[ok.share > 0]
+        # rule-free check: rank correlation of log class share and forgetting (rho < 0 = rarer classes forget more)
         b["rho_share_forg"] = (spearmanr(np.log(ok.share), ok[f"{M}_forg"]).correlation
                                if len(ok) >= 4 and ok[f"{M}_forg"].nunique() > 1 else np.nan)
         blocks.append(b)

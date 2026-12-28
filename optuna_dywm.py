@@ -1,5 +1,5 @@
 """
-One Optuna search per case for DyWM (recipe RECIPE=max), run ONCE and then locked.
+optuna_dywm.py -- one Optuna search per case for DyWM (recipe RECIPE=max), run ONCE and then locked.
 
   * data      : order 1, seed 0 only (validation splits only; test sets are never used for selection)
   * objective : mean VALIDATION macro-F1 over all domains after the last task (same criterion as the
@@ -29,10 +29,13 @@ import optuna
 import common as C
 from train_dywm import DyWM
 
+# Discrete gamma values; 0 = no memory-length weighting (DyWM w/o tau).
 GAMMAS = [-1.0, -0.5, 0.0, 0.5, 1.0]
 SPACE = {"LR": (1e-5, 2e-4), "WD": (1e-5, 5e-2), "lambda": (1e-3, 1e3)}
 
 
+# DyWM that reports the mean validation macro-F1 over the seen domains after every task,
+# so Optuna's median pruner can stop clearly bad trials early.
 class PrunableDyWM(DyWM):
     def __init__(self, trial, *a, **k):
         super().__init__(*a, **k)
@@ -66,12 +69,15 @@ def make_objective(base):
                     "CW_MODE": trial.suggest_categorical("CW_MODE", ["sqrt", "la"])})
         lam = trial.suggest_float("lambda", *SPACE["lambda"], log=True)
         gamma = trial.suggest_categorical("gamma", GAMMAS)
+        # mark the recipe keys as 'given on the command line', so apply_recipe() does not overwrite them
         cfg["_CLI_KEYS"] = list(set(cfg.get("_CLI_KEYS", [])) | {"LR", "WD", "CLIP", "LS", "CW_MODE"})
+        # tuning block only: order 1, seed 0; nothing is saved to saved_models/
         cfg.update({"TAG": f"optuna_t{trial.number}", "SAVE_CKPT": False, "SAVE_TASK_CKPT": False,
                     "EVAL": True, "ORDER": 1, "SEED": 0})
         method = PrunableDyWM(trial, lam, gamma, "full", cfg["CLIP_C"], cfg["FISHER_MODE"],
                               cfg["CLASS_BALANCED"], cfg["FISHER_MAX"], cfg["TAU_MAX"], name="dywm")
         s = C.run_sequence(method, cfg)
+        # objective: VALIDATION macro-F1 averaged over all domains after the last task
         return s["cl"]["val"]["f1_macro"]["average"]
     return objective
 
@@ -80,6 +86,7 @@ def _load(path):
     return json.load(open(path)) if os.path.exists(path) else {}
 
 
+# Lock the best trial: recipe -> configs/recipe.json, lambda/gamma -> configs/dywm.json.
 def write_best(study, case, bb):
     done = [t for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE]
     print(f"\n{'trial':>5} {'state':>9} {'val F1':>7} {'LR':>9} {'WD':>9} {'CLIP':>5} {'LS':>4} {'CW':>5} "
@@ -135,6 +142,7 @@ def main():
     n_trials, show = cfg.pop("N_TRIALS"), cfg.pop("SHOW")
     case, bb = cfg["CASE"], cfg["BACKBONE"]
     os.makedirs(C.CONFIG_DIR, exist_ok=True)
+    # persistent study (sqlite): an interrupted search resumes where it stopped
     storage = f"sqlite:///{os.path.join(C.CONFIG_DIR, f'optuna_dywm_{case}_{bb}.db')}"
     study = optuna.create_study(study_name=f"dywm_{case}_{bb}", storage=storage, load_if_exists=True,
                                 direction="maximize", sampler=optuna.samplers.TPESampler(seed=0),

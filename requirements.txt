@@ -1,0 +1,18 @@
+# Vision Mamba environment: DyWM, its ablations, ViM-FT, ViM-EWC, joint training, Mamba-CL, all analyses.
+# Install PyTorch first (CUDA 12.1 wheels):
+#   pip install torch==2.2.0 torchvision==0.17.0 --index-url https://download.pytorch.org/whl/cu121
+# The Vision Mamba CUDA kernels are installed separately from source (see README):
+#   causal-conv1d==1.4.0 and mamba-ssm 1.1.1 (third_party/Vim/mamba-1p1p1, the Vim fork)
+numpy<2                 # PyTorch 2.2 wheels are built against NumPy 1.x
+scipy
+scikit-learn
+pandas
+matplotlib
+pillow
+einops
+timm==0.4.12            # version required by the hustvl/Vim code
+transformers==4.35.2    # newer versions break the generation imports of mamba-ssm 1.1.1
+tokenizers==0.15.0
+optuna
+openpyxl                # Excel output of result.py
+thop                    # GFLOPs of the CNN / ResNet backbones

@@ -1,5 +1,5 @@
 """
-Recompute the mean step size (Delta-bar) of DyWM from the saved task checkpoints. NO training.
+recompute_mean_delta.py -- recompute the mean step size (Delta-bar) of DyWM from the saved task checkpoints. NO training.
 
 Why: during training, D.mean_delta(model, loaders["train_noaug"], tau_max=2000) reads the FIRST 2,000 training
 images, and these are sorted by class. In large domains this subset misses some classes. This script answers:
@@ -92,6 +92,7 @@ def delta_sums(model, loader, member):
                 xdbl = u.transpose(1, 2) @ xp.weight.t()
                 r = dtp.weight.shape[1]
                 delta = F.softplus(xdbl[..., :r] @ dtp.weight.t() + dtp.bias)            # B, L, di
+                # membership matrix x token sums: Delta sums of all image sets in one forward pass
                 s = (state["M"].t() @ delta.float().sum(1)).double()                     # K, di
                 sums[(l, d)] = s if (l, d) not in sums else sums[(l, d)] + s
             state["L"] = L
@@ -228,6 +229,7 @@ def process(cfg, info, model, classes, case, order, seed, t, dom, out_dir):
     cnt = torch.tensor(member[:, :-2].sum(0), dtype=torch.float64, device=C.DEVICE)
     keep = cnt > 0
     dm = {"first": {k: v[-2] for k, v in sums.items()}, "random": {k: v[-1] for k, v in sums.items()},
+          # 'all' = class means weighted by class size; 'balanced' = plain mean of the class means
           "all": {k: (v[:-2][keep] * (cnt[keep] / n).view(-1, 1)).sum(0) for k, v in sums.items()},
           "balanced": {k: v[:-2][keep].mean(0) for k, v in sums.items()}}
     torch.save({"mean_delta": {s: {k: v.float().cpu() for k, v in dm[s].items()} for s in SETS},

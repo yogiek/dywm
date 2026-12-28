@@ -1,0 +1,23 @@
+{
+  "_comment": "Display names (English, reused in the paper) in table order. Keys = <method_tag>|<backbone> as in results/. Unknown keys are ignored.",
+  "dywm|vim_base": "DyWM (ours)",
+  "dywm_nocb|vim_base": "DyWM w/o class-balanced Fisher",
+  "dywm_notau|vim_base": "DyWM w/o memory-length weight",
+  "dywm_nocb_notau|vim_base": "DyWM w/o CB-Fisher & memory-length weight",
+  "vim_ssm_ewc|vim_base": "ViM-SSM-EWC (SSM scope)",
+  "vim_proj_ewc|vim_base": "ViM-Proj-EWC (projection scope)",
+  "ewc|vim_base": "ViM-EWC",
+  "finetune|vim_base": "ViM-FT",
+  "joint|vim_base": "ViM joint training (upper reference)",
+  "mambacl|vim_base": "Mamba-CL",
+  "duct|vit_b16": "DUCT",
+  "uniprompt|dinov2_b": "UniPrompt-CL",
+  "sprompts|vit_b16": "S-Prompts",
+  "gc2|resnet50": "GC2",
+  "lwf|resnet50": "LwF (ResNet-50)",
+  "ewc|resnet50": "EWC (ResNet-50)",
+  "packnet|resnet50": "PackNet (ResNet-50)",
+  "lwf|cnn": "LwF (CNN)",
+  "ewc|cnn": "EWC (CNN)",
+  "packnet|cnn": "PackNet (CNN)"
+}

@@ -1,6 +1,8 @@
 # DyWM: Dynamics-Weighted Mamba Regularisation for Domain-Incremental Medical Image Classification
 
-Code of the proposed method **DyWM**, its ablations, the Vision Mamba controls, every baseline, and the analysis and statistics scripts used for the reported results.
+Code of the doctoral dissertation *"Mamba Continual Learning di Citra Medis menggunakan pendekatan Regularization"*
+(Yogiek Indra). It contains the proposed method **DyWM**, its ablations, the Vision Mamba controls, every
+baseline, and the analysis and statistics scripts used for the reported results.
 
 DyWM is an EWC-type regulariser for a Vision Mamba (Vim-B) backbone. After each domain it computes:
 
@@ -148,8 +150,9 @@ and `forward_eval`. See `train_ewc.py` for a minimal example.
 
 ## Citation
 
-If you use this code, please cite the paper (citation to be added).
+If you use this code, please cite the dissertation (citation to be added).
 
 ## Licence
 
-To be added. Re-implemented baselines follow their papers and official code (GC2, S-Prompts, UniPrompt-CL, Mamba-CL); see the docstrings of the corresponding scripts.
+To be added. Re-implemented baselines follow their papers and official code (GC2, S-Prompts, UniPrompt-CL,
+Mamba-CL); see the docstrings of the corresponding scripts.

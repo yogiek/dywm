@@ -1,0 +1,16 @@
+# Baseline environment: S-Prompts (ViT-B/16), UniPrompt-CL (DINOv2-B); CNN, ResNet50 (EWC, LwF, PackNet)
+# and GC2 run here as well.
+# Install PyTorch first (CUDA 12.1 wheels):
+#   pip install torch==2.2.0 torchvision==0.17.0 --index-url https://download.pytorch.org/whl/cu121
+numpy<2
+scipy
+scikit-learn            # K-Means keys of S-Prompts
+pandas
+matplotlib
+pillow
+timm==0.9.16            # ViT-B/16 augreg weights (S-Prompts)
+huggingface_hub==0.25.2 # compatible with timm 0.9.16
+safetensors
+transformers>=4.31      # DINOv2-B (UniPrompt-CL)
+openpyxl
+thop

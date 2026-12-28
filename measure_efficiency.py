@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-measure_efficiency.py  --  computational cost of one CL method on ONE GPU (Bab 4.7).
+measure_efficiency.py  --  computational cost of one CL method on ONE GPU (step-level benchmark).
 
 Runs the method's OWN training script (train_*.py, unchanged) for one block (default blood, order 1,
 seed 0) in a short "benchmark" mode, so every method is measured with its own code, recipe and batch size
@@ -26,7 +26,7 @@ on the same, otherwise idle GPU:
 Nothing of the real results is touched: the benchmark run is stored under the tag <method>_effbench (deleted
 and re-created every time), no checkpoints are written, and no evaluation pass is run.
 
-Usage (in ~/disertasi, in the conda env the method was TRAINED with, on an idle GPU):
+Usage (in the repository root, in the environment the method was TRAINED with, on an idle GPU):
   CUDA_VISIBLE_DEVICES=1 python measure_efficiency.py SCRIPT=train_ewc.py BACKBONE=resnet50
   CUDA_VISIBLE_DEVICES=1 python measure_efficiency.py SCRIPT=train_gc2.py
   CUDA_VISIBLE_DEVICES=1 python measure_efficiency.py SCRIPT=train_mambacl.py
@@ -45,6 +45,7 @@ import time
 
 import torch
 
+# Options read by this script; every other KEY=VALUE goes to the training script.
 OWN_KEYS = {"SCRIPT", "STEPS", "WARMUP", "OUT", "ORIG_TAG", "INFER_BATCH", "INFER_ITERS"}
 
 
@@ -63,6 +64,7 @@ def parse_own(argv):
     for k, v in (("CASE", "blood"), ("ORDER", "1"), ("SEED", "0")):
         if k not in keys:
             rest.append(f"{k}={v}")
+    # benchmark mode: separate tag, no checkpoints, no resume, no evaluation pass
     rest += ["TAG=effbench", "SAVE_CKPT=0", "SAVE_TASK_CKPT=0", "RESUME=0", "EVAL=0"]
     if os.path.basename(own["SCRIPT"]) == "train_gc2.py" and "S2_EPOCHS" not in keys:
         rest.append("S2_EPOCHS=1")          # one short stage-2 epoch is timed; the real count comes from summary.json
@@ -91,6 +93,7 @@ def tensor_bytes(obj, seen=None):
     return 0
 
 
+# Batches kept in memory so that disk reading is not part of the timed step.
 class Preloaded:
     """first n batches of a training loader, kept in memory (the loop still calls .to(DEVICE))"""
 
@@ -128,6 +131,7 @@ def main():
         B["val"].append(time.perf_counter() - t0)
         return r
 
+    # Replacement of common.train_task: one short epoch of WARMUP + STEPS pre-loaded batches, timed per step.
     def train_task(method, model, loaders, cfg, num_classes, resume_path=None, resume_sig=None):
         real = loaders["train"]
         n_batches = loaders.get("_n_train_batches", len(real))
@@ -140,6 +144,7 @@ def main():
         stamps = []
         inner = method.after_step
 
+        # time stamp after every optimizer step (GPU-synchronised)
         def after_step(m):
             r = inner(m)
             sync()
@@ -167,6 +172,7 @@ def main():
               f"peak {p['peak_mb'] or 0:.0f} MB, {trainable:,} trainable", flush=True)
         return info
 
+    # Time begin_task / post_train / end_task of the method (end_task = Fisher, covariances, ...).
     def wrap_method(method):
         def timed(name, fn):
             @functools.wraps(fn)
@@ -214,6 +220,7 @@ def main():
         B["run"] = run
         return orig_train_seq(run, False)
 
+    # Patch common.py, then run the method's own training script unchanged.
     C.train_task, C._val_pass, C.run_sequence, C._train_sequence = train_task, val_pass, run_sequence, train_sequence
     sys.argv = [script] + rest
     t_all = time.time()
@@ -241,6 +248,7 @@ def main():
                     "peak_mb": torch.cuda.max_memory_allocated() / 2 ** 20 if torch.cuda.is_available() else None}
 
     # ---------------- size
+    # memory of everything the method keeps between tasks (Fisher, anchors, masks, prompts, ...)
     skip = set(getattr(C, "_RESUME_SKIP", {"loaders", "loaders_", "domains", "domains_", "res_dir", "trial", "opt", "cfg"})) | {"loaders_all", "after_step", "begin_task", "post_train", "end_task"}
     state = {k: v for k, v in method.__dict__.items() if k not in skip and not callable(v)}
     state_mb = {k: tensor_bytes(v) / 2 ** 20 for k, v in state.items()}
@@ -262,6 +270,7 @@ def main():
             if not ph:
                 continue
             ph = ph[0]
+            # real epochs of this task x (batches per epoch x step time + one validation pass)
             sec = tk["epochs_run"] * (ph["n_train_batches"] * ph["step_ms"] / 1000 + (ph["val_sec"] or 0))
             post = tk.get("post_train") or {}
             pp = [p for p in B["phases"] if p["task"] == t and p["phase"] == "post"]
