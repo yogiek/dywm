@@ -1,5 +1,6 @@
 """
-Shared building blocks of DyWM (Dynamics-Weighted Mamba regularisation) and its analysis tools.
+dywm_core.py -- shared building blocks of DyWM (Dynamics-Weighted Mamba regularisation) and its
+analysis tools (memory length tau, DyWM weights, class-balanced true Fisher, group normalisation).
 
 Vision Mamba (hustvl/Vim, bimamba v2) mixer, per layer l, inner channel j, state n, direction d:
   in_proj  [2*d_inner, d_model]   rows j (x-branch) and d_inner+j (z-branch)      shared by both directions
@@ -19,8 +20,8 @@ DyWM weight:  w_hat = clip((tau / GM(tau))^gamma, 1/c, c),  w = w_hat / mean(w_h
   A_log[j,n]                      w_jn
   conv1d[j], dt_proj[j], D[j]     w_j = mean_n w_jn                      (own direction)
   x_proj B/C rows (state n)       w_n = mean_j w_jn ; dt rows of x_proj: 1
-  in_proj rows j, j+d_inner       mean over directions of w_j            (DyWM v2: projections)
-  out_proj columns j              mean over directions of w_j            (DyWM v2: projections)
+  in_proj rows j, j+d_inner       mean over directions of w_j            (shared by both directions)
+  out_proj columns j              mean over directions of w_j            (shared by both directions)
   everything else (embed, norms)  1
 gamma = 0  ->  all weights 1 (DyWM w/o tau).
 """
@@ -30,16 +31,19 @@ import torch.nn.functional as F
 
 import common as C
 
+# Parameter groups of a Vision Mamba model, in reporting order.
 GROUP_ORDER = ["embed", "in_proj", "conv1d", "x_proj", "dt_proj", "A_log", "D", "out_proj", "norm", "head", "other"]
 
+# Which groups the quadratic penalty covers, per variant.
 SCOPES = {
     "full": [g for g in GROUP_ORDER if g != "head"],       # DyWM / DyWM w/o tau
-    "ssm":  ["conv1d", "x_proj", "dt_proj", "A_log"],       # ViM-SSM-EWC (former ViM-STR-EWC)
-    "proj": ["in_proj", "out_proj"],                        # ViM-Proj-EWC
+    "ssm":  ["conv1d", "x_proj", "dt_proj", "A_log"],       # ablation ViM-SSM-EWC (SSM parameters only)
+    "proj": ["in_proj", "out_proj"],                        # ablation ViM-Proj-EWC (projections only)
     "all":  GROUP_ORDER,                                    # every parameter incl. head
 }
 
 
+# Map a parameter name of the Vim model to its group (used for scopes, normalisation and reports).
 def group_of(name):
     n = name.lower()
     if "head" in n.split(".")[0] or n.startswith("head"):
@@ -66,6 +70,7 @@ def mixers(model):
     return out
 
 
+# The forward direction and, for bidirectional Vim (bimamba v2), the backward direction of a mixer.
 def _dirs(m):
     d = [("f", m.conv1d, m.x_proj, m.dt_proj, "A_log", "D")]
     if hasattr(m, "A_b_log"):
@@ -81,23 +86,29 @@ def mean_delta(model, loader, max_images=2000):
     count = {"n": 0}
 
     def make(l, m):
+        # Forward pre-hook: recompute Delta from the mixer input exactly as the selective scan would.
         def pre(mod, args, kwargs=None):
             h = args[0] if args else kwargs.get("hidden_states")
             B, L, _ = h.shape
             di = m.A_log.shape[0]
             w = m.in_proj.weight
+            # in_proj -> x branch (first d_inner rows); the z (gate) branch is not needed for Delta.
             xz = h @ w.t() + (m.in_proj.bias if m.in_proj.bias is not None else 0)
             x = xz[..., :di].transpose(1, 2)                                     # B, di, L
             for d, conv, xp, dtp, _, _ in _dirs(m):
+                # The backward direction scans the flipped token sequence.
                 xx = x if d == "f" else x.flip(-1)
                 k = conv.weight.shape[-1]
+                # causal depthwise conv1d + SiLU, as in the Mamba block
                 u = F.silu(F.conv1d(xx, conv.weight, conv.bias, padding=k - 1, groups=di)[..., :L])
                 xdbl = u.transpose(1, 2) @ xp.weight.t()                         # B, L, R+2N
                 r = dtp.weight.shape[1]
+                # Delta = softplus(dt_proj(dt part of x_proj(u)))
                 delta = F.softplus(xdbl[..., :r] @ dtp.weight.t() + dtp.bias)    # B, L, di
                 s = delta.float().sum((0, 1))
                 sums[(l, d)] = s if sums[(l, d)] is None else sums[(l, d)] + s
             if l == 0:
+                # number of tokens seen (counted once, in layer 0)
                 count["n"] += B * L
         return pre
 
@@ -122,7 +133,9 @@ def tau_of(model, dmean):
     out = {}
     for l, _, m in mixers(model):
         for d, _, _, _, aname, _ in _dirs(m):
+            # A = -exp(A_log); only its magnitude enters the memory length
             A = torch.exp(getattr(m, aname).float())                             # |A|
+            # tau_jn = 1 / (mean Delta_j * |A_jn|): tokens until the state decays by a factor e
             out[(l, d)] = 1.0 / (dmean[(l, d)].view(-1, 1) * A).clamp_min(1e-12)
     return out
 
@@ -139,9 +152,13 @@ def dywm_weights(model, tau, gamma, c=10.0):
         wj_dirs = []
         for d, conv, xp, dtp, aname, dname in _dirs(m):
             t = tau[(l, d)]
+            # geometric mean of tau over the layer/direction: weights are relative within each layer and direction
             gm = torch.exp(torch.log(t).mean())
+            # gamma > 0 protects long-memory channels more, gamma < 0 short-memory channels; clipped to [1/c, c]
             w = torch.clamp((t / gm) ** gamma, 1.0 / c, c)
+            # renormalise to mean 1, so gamma changes the distribution, not the overall strength (lambda)
             w = w / w.mean()                                                     # [di, N]
+            # channel weight (mean over states) and state weight (mean over channels)
             wj, wn = w.mean(1), w.mean(0)
             wj_dirs.append(wj)
             W[names[id(getattr(m, aname))]] = w
@@ -155,9 +172,11 @@ def dywm_weights(model, tau, gamma, c=10.0):
                 W[names[id(getattr(m, dname))]] = wj.clone()
             r = dtp.weight.shape[1]
             N = w.shape[1]
+            # x_proj rows: dt part keeps weight 1, B and C rows get the state weight w_n
             rows = torch.ones(xp.weight.shape[0], device=w.device)
             rows[r:r + N], rows[r + N:r + 2 * N] = wn, wn
             W[names[id(xp.weight)]] = rows.view(-1, 1).expand_as(xp.weight).clone()
+        # in_proj / out_proj are shared by both directions -> average of the two channel weights
         wj_shared = torch.stack(wj_dirs).mean(0)                                 # in/out proj shared
         W[names[id(m.in_proj.weight)]] = torch.cat([wj_shared, wj_shared]).view(-1, 1).expand_as(
             m.in_proj.weight).clone()
@@ -180,6 +199,8 @@ def fisher(model, dataset, names, num_classes, mode="true", class_balanced=True,
         idx = idx[:max_samples]
     labels = np.array([dataset.samples[i][1] for i in idx])
     cnt = np.bincount(labels, minlength=num_classes).astype(float)
+    # Class-balanced Fisher: every class present in the task contributes the same total weight,
+    # so minority classes are protected as much as majority classes.
     if class_balanced:
         kp = int((cnt > 0).sum())
         w_of = {c: 1.0 / (cnt[c] * kp) for c in range(num_classes) if cnt[c] > 0}
@@ -199,10 +220,12 @@ def fisher(model, dataset, names, num_classes, mode="true", class_balanced=True,
         x, y = dataset[int(i)]
         x = x.unsqueeze(0).to(C.DEVICE)
         w = w_of[int(y)]
+        # empirical: gradient of the true label only
         if mode == "empirical":
             model.zero_grad(set_to_none=True)
             logp(x)[int(y)].backward()
             acc(w)
+        # sampled: one label drawn from the model's own prediction
         elif mode == "sampled":
             lp = logp(x)
             yh = int(torch.multinomial(lp.exp().detach().cpu(), 1, generator=gen).item())
@@ -212,6 +235,8 @@ def fisher(model, dataset, names, num_classes, mode="true", class_balanced=True,
         else:
             lp = logp(x)
             pr = lp.exp().detach()
+            # true Fisher: exact expectation over classes, sum_c p(c|x) * grad(log p(c|x))^2
+            # (classes with p < 1e-4 are skipped: negligible contribution)
             cls = [c for c in range(pr.numel()) if pr[c].item() >= 1e-4]
             for j, c in enumerate(cls):
                 model.zero_grad(set_to_none=True)
@@ -227,6 +252,8 @@ def fisher(model, dataset, names, num_classes, mode="true", class_balanced=True,
     return {n: f.detach() for n, f in fis.items()}
 
 
+# Normalise the Fisher per parameter group to mean 1, so that groups with very different gradient
+# scales (e.g. A_log vs in_proj) are regularised on a comparable scale.
 def group_normalise(fis):
     groups = {}
     for n in fis:

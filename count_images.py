@@ -1,21 +1,23 @@
 """
-count_images.py -- jumlah citra per kelas per domain (untuk Bab 3.3), READ-ONLY.
+count_images.py -- number of images per class and domain (dataset description), READ-ONLY.
 
-Jalankan dari folder yang berisi common.py dan folder splits/ (folder yang sama dengan
-tempat menjalankan pelatihan), dengan DIL_DATA_ROOT yang sama:
+Run it from the folder that holds common.py and splits/ (the folder used for training), with the
+same DIL_DATA_ROOT:
     python count_images.py
-    python count_images.py SEEDS=0,1,2      (default: seed dari common.SEEDS)
+    python count_images.py SEEDS=0,1,2      (default: the seeds of common.SEEDS)
 
-Yang dihitung:
-  1. Total citra per kelas per domain, langsung dari folder dataset (setelah pemetaan kelas).
-  2. Jumlah train/val/test per kelas dari manifest splits/<domain>_s<seed>.json
-     (manifest TIDAK dibuat baru; domain/seed tanpa manifest hanya dilaporkan).
-  3. Proporsi kelas pada data latih dan penanda kelas minoritas (proporsi < 1/K), untuk RQ4.
+What is counted:
+  1. Total images per class and domain, read directly from the dataset folders.
+  2. Train/val/test counts per class from the manifests splits/<domain>_s<seed>.json
+     (no manifest is created; a missing domain/seed manifest is only reported).
+  3. Class shares of the training split and a minority flag (share < 1/K), used for the
+     minority-class analysis.
 
-Keluaran (folder counts/):
-  counts_per_class.csv   satu baris per (case, domain, class)
-  split_per_seed.csv     satu baris per (case, domain, seed, class)
-  tables.tex             tabel LaTeX per kasus (baris = domain, kolom = kelas + total)
+Output (folder counts/):
+  counts_per_class.csv   one row per (case, domain, class)
+  split_per_seed.csv     one row per (case, domain, seed, class)
+  tables.tex             one LaTeX table per case (rows = domains, columns = classes + total)
+Console messages and the LaTeX tables are in Indonesian (as used in the dissertation).
 """
 import os
 import sys
@@ -34,6 +36,7 @@ def parse_seeds():
     return list(C.SEEDS)
 
 
+# Read an existing split manifest; never create one (unlike common.get_split).
 def read_manifest(domain, seed):
     path = os.path.join(C.SPLIT_DIR, f"{domain}_s{seed}.json")
     if not os.path.exists(path):
@@ -54,7 +57,8 @@ def main():
     print(f"SPLIT_DIR     = {C.SPLIT_DIR}   seeds = {seeds}\n")
 
     for case, domains in C.CASES.items():
-        # kelas global = gabungan kelas semua domain (dari folder, tanpa membuat manifest)
+        # global label space of the case = union of the classes of its domains (from the folders,
+        # without creating manifests)
         per_dom = {}
         for d in domains:
             items = C.list_domain_files(d)
@@ -79,6 +83,7 @@ def main():
             for c in classes:
                 n = cnt.get(c, 0)
                 share_tr = (tr0.get(c, 0) / ntr0) if ntr0 else float("nan")
+                # minority class: training share below the uniform share 1/K
                 minority = (share_tr < 1.0 / K) if ntr0 else None
                 if man0:
                     tvt = f"{man0['counts']['train'].get(c, 0):>5}/{man0['counts']['val'].get(c, 0):>4}/" \
@@ -96,6 +101,7 @@ def main():
                 if man is None:
                     print(f"   [INFO] manifest {d}_s{s}.json tidak ada (tidak dibuat oleh skrip ini)")
                     continue
+                # warn if the dataset folder changed after the manifest was made
                 if man.get("file_fingerprint") != C._sha1(C.list_domain_files(d)):
                     print(f"   [WARN] isi folder {d} berbeda dari saat manifest seed {s} dibuat")
                 for c in classes:
@@ -105,7 +111,7 @@ def main():
                                        "test": man["counts"]["test"].get(c, 0),
                                        "split_hash": man.get("split_hash", "")[:10]})
 
-        # tabel LaTeX per kasus
+        # LaTeX table per case: one row per domain
         cols = "|l|" + "r|" * (K + 1)
         head = " & ".join([r"\textbf{Domain}"] + [r"\textbf{\textit{%s}}" % tex_escape(c) for c in classes]
                           + [r"\textbf{Total}"])

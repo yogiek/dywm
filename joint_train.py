@@ -21,7 +21,7 @@ per-domain values) for joint training.
 Resume: a killed run continues inside training from saved_models/.../resume_task.pt (written every RESUME_MIN
 minutes), as for the other methods. A finished run (summary.json present) is skipped.
 
-Usage (environment `vim`, in ~/disertasi):
+Usage (Vision Mamba environment, in the repository root):
   python joint_train.py CASE=blood SEED=0
   for c in blood breast skin; do for s in 0 1 2; do python joint_train.py CASE=$c SEED=$s; done; done
   CUDA_VISIBLE_DEVICES=1 python joint_train.py CASE=breast SEED=2       # one run per GPU in parallel
@@ -46,6 +46,7 @@ class JointTraining(C.CLMethod):
                 "early_stopping": "mean per-domain val macro-F1"}
 
 
+# Validation over several domains: early stopping / LR scheduling follow the MEAN per-domain macro-F1.
 class MultiVal:
     """Validation over several domains; common._val_pass is patched to average over them."""
 
@@ -63,6 +64,7 @@ def _val_pass_joint(method, model, loader, num_classes):
     return _orig_val_pass(method, model, loader, num_classes)
 
 
+# Patch the shared validation pass so that train_task() accepts a MultiVal loader unchanged.
 C._val_pass = _val_pass_joint
 
 
@@ -73,6 +75,7 @@ def joint_loaders(run):
     first = run.loaders[run.domains[0]]["train"].dataset
     ds = C.ManifestDataset.__new__(C.ManifestDataset)
     ds.root = None
+    # union of the training splits of all domains of the case (same augmentation)
     ds.samples = [s for d in run.domains for s in run.loaders[d]["train"].dataset.samples]
     ds.transform = first.transform                                        # same augmentation for all domains
     g = torch.Generator()
@@ -104,6 +107,8 @@ def _train(run, method):
         torch.save(run.model.state_dict(), os.path.join(run.ckpt_dir, "final.pth"))
     # evaluate the final model once (row T-1), then copy that row to all rows of R
     T = run.T
+    # Evaluate the final model once and copy that row to every row of R:
+    # forgetting = BWT = 0 by construction (joint training is an upper reference, not a CL method).
     run.evaluate(T - 1)
     for s in ("val", "test"):
         for k in C.METRICS:
@@ -127,6 +132,7 @@ def main():
     defaults = dict(C.COMMON_DEFAULTS)
     defaults.update({"BACKBONE": "vim_base", "RECIPE": "max", "SAVE_CKPT": True})
     cfg = C.parse_cli(defaults)
+    # One run per (case, seed), stored under order 1.
     cfg["ORDER"] = 1                       # order is irrelevant for joint training
     method = JointTraining()
     run = C._Run(method, cfg)

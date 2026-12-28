@@ -1,5 +1,5 @@
 """
-Forgetting attribution per component (no training): for every transition task t-1 -> t, take the model
+diagnose_forgetting.py -- forgetting attribution per component (no training): for every transition task t-1 -> t, take the model
 after task t and put ONE parameter group back to its value after task t-1. The accuracy that comes back
 on the old domain(s) tells how much of the forgetting lives in that group; the accuracy lost on the
 new domain is the price (plasticity that group carried). Also reports the relative weight change
@@ -7,8 +7,8 @@ new domain is the price (plasticity that group carried). Also reports the relati
 
 Needs the task checkpoints (SAVE_TASK_CKPT=1): saved_models/<method>/<backbone>/<case>/o<order>/s<seed>/task{t}.pth
 
-  python diagnose_forgetting.py METHOD=finetune_pilot BACKBONE=vim_base CASE=blood ORDER=2 SEED=0
-  python diagnose_forgetting.py METHOD=strewc_pilot_lam100 ... SPLIT=test
+  python diagnose_forgetting.py METHOD=finetune BACKBONE=vim_base CASE=blood ORDER=2 SEED=0
+  python diagnose_forgetting.py METHOD=finetune ... SPLIT=test
 Output: printed table + results/<method>/.../diagnose_forgetting.json
 """
 import os
@@ -17,6 +17,7 @@ import torch
 
 import common as C
 
+# Parameter groups of Vision Mamba (name substrings, lower case).
 GROUPS = [("embed", ("patch_embed", "cls_token", "pos_embed")),
           ("in_proj", ("in_proj",)), ("conv1d", ("conv1d",)),
           ("x_proj(dt,B,C)", ("x_proj",)), ("dt_proj", ("dt_proj",)),
@@ -36,6 +37,7 @@ def group_of(name):
     return "other"
 
 
+# Plain evaluation (no CL logic) through the shared validation pass.
 class _Eval(C.CLMethod):
     name = "diagnose"
 
@@ -48,7 +50,7 @@ def acc_f1(model, loader, nc):
 
 def main():
     defaults = dict(C.COMMON_DEFAULTS)
-    defaults.update({"METHOD": "finetune_pilot", "BACKBONE": "vim_base", "SPLIT": "val"})
+    defaults.update({"METHOD": "finetune", "BACKBONE": "vim_base", "SPLIT": "val"})
     cfg = C.parse_cli(defaults)
     method, split = cfg.pop("METHOD"), cfg.pop("SPLIT")
     res_dir, ckpt_dir = C.run_dirs(method, cfg)
@@ -63,6 +65,7 @@ def main():
     C.set_seed(cfg["SEED"])
     loaders = {d: C.make_loaders(d, cfg["SEED"], cfg["BACKBONE"], c2i, cfg["BATCH"]) for d in domains}
     model = C.build_model(cfg["BACKBONE"], nc, pretrained=False).to(C.DEVICE)
+    # weights after every task
     states = [torch.load(p, map_location="cpu") for p in ck]
     names = list(states[0].keys())
     groups = sorted({group_of(n) for n in names}, key=lambda g: [x for x, _ in GROUPS + [("other", ())]].index(g))
@@ -78,6 +81,7 @@ def main():
         prev, cur = states[t - 1], states[t]
         new_d, old_ds = domains[t], domains[:t]
         model.load_state_dict(prev, strict=True)
+        # accuracy on the old domains before (theta_{t-1}) and after (theta_t) learning the new domain
         ref_old = {d: acc_f1(model, loaders[d][split], nc) for d in old_ds}
         model.load_state_dict(cur, strict=True)
         base_old = {d: acc_f1(model, loaders[d][split], nc) for d in old_ds}
@@ -94,7 +98,9 @@ def main():
             gn = [n for n in names if group_of(n) == g]
             num = sum(((cur[n].float() - prev[n].float()) ** 2).sum().item() for n in gn) ** 0.5
             den = sum((prev[n].float() ** 2).sum().item() for n in gn) ** 0.5
+            # relative weight change of the group: ||theta_t - theta_{t-1}|| / ||theta_{t-1}||
             drift = num / den if den > 0 else 0.0
+            # hybrid model: everything from theta_t except this group, which is put back to theta_{t-1}
             hybrid = dict(cur)
             for n in gn:
                 hybrid[n] = prev[n]
@@ -103,6 +109,7 @@ def main():
             new_acc = acc_f1(model, loaders[new_d][split], nc)[0]
             forgot = sum(ref_old[d][0] - base_old[d][0] for d in old_ds)
             gain = sum(old_acc[d] - base_old[d][0] for d in old_ds)
+            # share of the forgetting that comes back when only this group is restored
             rec = 100 * gain / forgot if forgot > 1e-6 else 0.0
             rows.append({"group": g, "params_pct": 100 * n_par[g] / tot, "drift": drift,
                          "old_acc": old_acc, "new_acc": new_acc,

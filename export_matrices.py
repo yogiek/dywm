@@ -15,6 +15,7 @@ import json
 import os
 import sys
 
+# KEY=VALUE command-line options
 args = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
 RESULTS = args.get("RESULTS", "results")
 OUT = args.get("OUT", "matrices_R.csv")
@@ -31,6 +32,7 @@ for m in METHODS:
         R = S["matrix"]["test"]
         doms = S["domains"]
         T = len(doms)
+        # one row per (checkpoint after task t, domain j); seen = 1 if domain j was already trained
         for t in range(T):
             for j in range(T):
                 r = {"method": m, "case": S["case"], "order": S["order"], "seed": S["seed"],
