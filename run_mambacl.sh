@@ -1,5 +1,5 @@
 #!/bin/bash
-# Mamba-CL (Cheng et al., IJCV / arXiv 2411.15469) on Vim-B, 24 blocks, with the same claiming/lock mechanism as
+# run_mambacl.sh -- Mamba-CL (Cheng et al., IJCV / arXiv 2411.15469) on Vim-B, 24 blocks, with the same claiming/lock mechanism as
 # run_vim.sh: the SAME command can run on several GPUs at once (one per GPU) and they share the blocks.
 # Recipe of the paper/official code (see train_mambacl.py); no grid.
 #
@@ -22,6 +22,7 @@ LOG=logs/mambacl_gpu${GPU}_$(date +%Y%m%d_%H%M).txt
 echo "===== START $(date) | GPU $GPU | $BB | models: $MODELS | cases: $CASES =====" | tee -a $LOG
 nvidia-smi -L 2>/dev/null | tee -a $LOG
 
+# record the exact code version used for this run
 md5sum *.py > logs/code_mambacl_gpu${GPU}_$(date +%Y%m%d_%H%M).txt
 
 # ---------- claiming one sequence (atomic mkdir) ----------

@@ -1,5 +1,5 @@
 """
-Mamba-CL (Cheng, Lu, He, Zhang, Yang, Wang, Zhang & Gao, "Mamba-CL: Optimizing Selective State Space Model in
+train_mambacl.py -- Mamba-CL (Cheng, Lu, He, Zhang, Yang, Wang, Zhang & Gao, "Mamba-CL: Optimizing Selective State Space Model in
 Null Space for Continual Learning", IJCV / arXiv 2411.15469; official code github.com/zugexiaodui/mamba-cl,
 train_eval.py + utils/mod_adam.py + utils/mamba_block.py), re-implemented on the shared pipeline for Vim-B
 (the paper reports Mamba-CL on Vim too, Table 4), so splits, orders, seeds, metrics and resume are identical
@@ -83,7 +83,9 @@ class ProjAdam(torch.optim.Optimizer):
                 st["exp_avg"].lerp_(grad, 1 - b1)
                 st["exp_avg_sq"].mul_(b2).addcmul_(grad, grad, value=1 - b2)
                 denom = (st["exp_avg_sq"] / (1 - b2 ** k)).sqrt_().add_(g["eps"])
+                # the complete Adam update (bias-corrected), computed exactly as torch.optim.Adam
                 upd = st["exp_avg"] / denom * (-g["lr"] / (1 - b1 ** k))
+                # project the update into the null space of the old tasks' features (if a projector exists)
                 fn = self.proj_fns.get(id(p))
                 if fn is not None:
                     upd = fn(upd)
@@ -98,6 +100,7 @@ class ProjAdam(torch.optim.Optimizer):
 
 
 # ---------------------------------------------------------------- SSM features
+# Fused CUDA kernel if available, otherwise a slow reference loop (CPU tests).
 def _scan(u, delta, A, Bm, Cm, Dv, z):
     """selective scan y = SSM(u) (+ D u) * silu(z); u, delta, z [B, d, L]; Bm, Cm [B, N, L]; A [d, N]."""
     try:
@@ -144,6 +147,7 @@ def ssm_covariances(model, loader):
                 xdbl = u.transpose(1, 2) @ xp.weight.t()                                  # B, L, r+2N
                 r, N = dtp.weight.shape[1], getattr(m, aname).shape[1]
                 delta = F.softplus(xdbl[..., :r] @ dtp.weight.t() + dtp.bias)            # B, L, di
+                # feature covariances: X (SSM input), A (Delta over tokens), dX (Delta @ u per image)
                 add((l, d, "X"), u.transpose(1, 2).reshape(-1, di))
                 add((l, d, "A"), delta.reshape(-1, di))
                 add((l, d, "dX"), (delta.transpose(1, 2) @ u.transpose(1, 2)).reshape(-1, di))
@@ -153,6 +157,7 @@ def ssm_covariances(model, loader):
                 Dv = getattr(m, dname).float() if hasattr(m, dname) else None
                 y = _scan(u.float(), delta.transpose(1, 2).float(), A, Bm.float(), Cm.float(), Dv, zz.float())
                 ys.append(y if d == "f" else y.flip(-1))
+            # input of out_proj: mean of the forward and the (re-flipped) backward scan output
             yo = sum(ys) / len(ys)                                                       # B, di, L
             add((l, "out"), yo.transpose(1, 2).reshape(-1, di))
         return pre
@@ -189,6 +194,7 @@ def adaptive_threshold(svals):
     return torch.from_numpy(zero)
 
 
+# Null-space projector from the SVD of an accumulated covariance, relaxed towards the identity by eta.
 def projector(cov, eta):
     _, S, Vt = torch.linalg.svd(cov.double().to(C.DEVICE), full_matrices=True)
     zero = adaptive_threshold(S).to(S.device)
@@ -265,6 +271,7 @@ class MambaCL(C.CLMethod):
                     r, N = dtp.weight.shape[1], getattr(m, aname).shape[1]
                     PX, PdX, PA = P[(l, d, "X")], P[(l, d, "dX")], P[(l, d, "A")]
 
+                    # x_proj rows: delta and C rows use P_X, B rows use P_dX
                     def fx(u, PX=PX, PdX=PdX, r=r, N=N):
                         return torch.cat([u[:r] @ PX, u[r:r + N] @ PdX, u[r + N:] @ PX], 0)
                     fns[id(xp.weight)] = fx
@@ -279,6 +286,7 @@ class MambaCL(C.CLMethod):
     def train_mode(self, model):
         model.eval()                                        # official: frozen modules (and drop-path) in eval
         if self.opt is not None:                            # multistep decay, robust to a mid-task resume
+            # epoch from the optimizer step count, so the LR decay is also right after a mid-task resume
             epoch = self.opt.n_steps() // self.nb + 1
             f = 0.1 ** sum(1 for m in self._milestones() if epoch - 1 >= m)
             if abs(self.opt.param_groups[0]["lr"] - self.opt.param_groups[0]["base_lr"] * f) > 1e-15:
@@ -288,6 +296,7 @@ class MambaCL(C.CLMethod):
                 g["lr"] = g["base_lr"] * f
 
     def end_task(self, model, t, domain, loaders, is_last):
+        # keep this domain's head (frozen) for domain-agnostic inference
         self.heads.append((model.head.weight.detach().clone(),
                            None if model.head.bias is None else model.head.bias.detach().clone()))
         for p in model.parameters():
@@ -297,6 +306,7 @@ class MambaCL(C.CLMethod):
         t0 = time.time()
         cov = ssm_covariances(model, loaders["train_noaug"])
         cov = {k: v.cpu() for k, v in cov.items()}
+        # accumulate the covariances over tasks, then rebuild all projectors
         self.Q = cov if self.Q is None else {k: self.Q[k] + cov[k] for k in cov}
         print(f" [Mamba-CL] domain {t + 1}: {len(cov)} feature covariances accumulated ({time.time() - t0:.0f} s)")
         self._build_projectors()
@@ -311,6 +321,7 @@ class MambaCL(C.CLMethod):
         finally:
             h.remove()
         f = feat["f"]
+        # all domain heads on the shared features; per class the maximum over domains
         logits = torch.stack([F.linear(f, w, b) for w, b in self.heads], 1)      # B, n_domains, C
         return logits.max(1)[0]
 
